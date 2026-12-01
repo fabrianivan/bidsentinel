@@ -88,18 +88,26 @@ Captured from the live system on 1 December 2026. The tenders are real public SI
 ## How it fits together
 
 ```mermaid
-flowchart LR
-  SIRUP["Public SIRUP tenders"] --> GEN["Bid simulator"]
-  GEN -->|tenders, bids| K[("Kafka")]
-  K --> RULES["Flink SQL<br/>red-flag rules"]
-  RULES -->|risk signals| AGENT["Streaming Agent<br/>(Claude, managed)"]
-  AGENT <-->|MCP tools| TOOLS["Registry, bid history,<br/>past audit cases<br/>(Vercel)"]
-  AGENT <-->|"Real-Time Context Engine"| LT[["Lightning Table<br/>vendor_risk_state"]]
-  AGENT -->|verdicts| K
-  K --> DASH["Live dashboard<br/>(Vercel)"]
-  DASH -->|auditor rulings| K
-  K --> LT
+flowchart TB
+  SIM["Bid simulator<br/><i>public SIRUP tenders, simulated bidders</i>"]
+  subgraph CC["Confluent Cloud"]
+    K[("Kafka<br/>tenders · bids")]
+    RULES["<b>1 · Detect</b><br/>Flink SQL red-flag rules"]
+    AGENT["<b>2 · Investigate</b><br/>Streaming Agent<br/>Claude, managed"]
+    LT[["Lightning Table<br/>vendor_risk_state"]]
+  end
+  TOOLS["MCP tools on Vercel<br/>registry · hidden links<br/>bid history · past cases"]
+  DASH["<b>3 · Act</b><br/>FREEZE · CLARIFY · PROCEED<br/>on the live dashboard"]
+  AUD(("Auditor"))
+
+  SIM -->|every bid| K -->|tender closes| RULES -->|risk signal| AGENT
+  TOOLS <-->|MCP| AGENT
+  AGENT <-->|"reads before deciding"| LT
+  AGENT --> DASH --> AUD
+  AUD -->|"<b>4 · Learn</b><br/>confirm or dismiss"| LT
 ```
+
+Verdicts and auditor rulings travel through the Kafka topics `cases` and `auditor_decisions`. Flink folds both into `vendor_risk_state`, so the agent sees every ruling on its next case.
 
 ## Run it
 
