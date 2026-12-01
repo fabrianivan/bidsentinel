@@ -4,11 +4,14 @@
 
 **An AI watchdog that catches bid-rigging in government tenders *before* the contract is signed, built on Confluent Intelligence.**
 
-**Live:**
-- **Dashboard:** https://bidsentinel-zeta.vercel.app. Anyone can watch it and press **Simulate** to plant a cartel or an honest low bid in the next round. Recording auditor decisions needs an action token.
-- **Agent tools:** the Streaming Agent's MCP endpoint runs on Vercel at `/mcp`, next to Confluent in AWS us-east-2. It's protected with a bearer token.
+> [!WARNING]
+> **The live demo is offline.** The Confluent Cloud resources behind it (Kafka, Flink, the Streaming Agent and the Lightning Tables) were deleted on 1 December 2026, after the hackathon. The dashboard at https://bidsentinel-zeta.vercel.app still opens, but it gets no data and **Simulate** does nothing. The [screenshots](#screenshots) show the system while it was running. To bring it back on your own Confluent Cloud account, follow [Run it](#run-it).
 
-![The live BidSentinel dashboard: the four-step flow with live counts, the Try it live panel, the flagged tenders and the vendor risk memory Lightning Table](docs/screenshots/dashboard-overview.png)
+**Demo, while it was running:**
+- **Dashboard:** https://bidsentinel-zeta.vercel.app. Anyone could watch it and press **Simulate** to plant a cartel or an honest low bid in the next round. Recording auditor decisions needed an action token.
+- **Agent tools:** the Streaming Agent's MCP endpoint ran on Vercel at `/mcp`, next to Confluent in AWS us-east-2, protected with a bearer token.
+
+![The BidSentinel dashboard while it was live: the four-step flow with live counts, the Try it live panel, the flagged tenders and the vendor risk memory Lightning Table](docs/screenshots/dashboard-overview.png)
 
 ---
 
