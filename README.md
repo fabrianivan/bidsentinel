@@ -83,7 +83,6 @@ Captured from the live system on 1 December 2026. The tenders are real public SI
 | ![Flink statements](docs/screenshots/confluent/01-flink-statements.jpg)<br>**Flink statements** of the pipeline, all created by Terraform | ![The Streaming Agent](docs/screenshots/confluent/02-streaming-agent.jpg)<br>**`CREATE AGENT bid_investigator`**: model, prompt and MCP tools |
 | ![The agent job](docs/screenshots/confluent/03-agent-job.jpg)<br>**The agent job**: `AI_RUN_AGENT` on every risk signal | ![Lightning Tables](docs/screenshots/confluent/04-lightning-tables.jpg)<br>**Lightning Tables** `vendor_risk_state` and `auditor_decisions` |
 | ![Querying the Lightning Table](docs/screenshots/confluent/05-lightning-query.jpg)<br>**Querying `vendor_risk_state`**, one row per vendor | ![Topics](docs/screenshots/confluent/06-topics.jpg)<br>**Topics** in the `bidsentinel-kafka` cluster |
-| ![Stream lineage from the simulator](docs/screenshots/confluent/07-lineage-producer.jpg)<br>**Stream lineage**: simulator → topics → Flink | ![Stream lineage into the rules](docs/screenshots/confluent/08-lineage-rules.jpg)<br>**Stream lineage**: bids and round stats feeding the red-flag rules |
 
 ## How it fits together
 
