@@ -139,6 +139,14 @@
   @keyframes spin { to { transform: rotate(360deg); } }
   .empty { color: var(--muted); padding: 28px; text-align: center; border: 1px dashed var(--line); border-radius: 12px; background: var(--panel); }
 
+  /* offline notice */
+  .offline { display: flex; gap: 12px; align-items: flex-start; margin: 0 0 18px; padding: 14px 16px; border-radius: 12px; border: 1px solid var(--amber); background: var(--amber-soft); color: var(--ink); }
+  .offline[hidden] { display: none; }
+  .offline svg { flex: none; color: var(--amber); margin-top: 1px; }
+  .offline b { font-weight: 700; font-size: 16px; }
+  .offline p { margin: 3px 0 0; font-size: 14px; max-width: 95ch; }
+  .offline a { font-weight: 600; }
+
   /* side tables */
   .side > section { margin-bottom: 26px; }
   .lt { font-size: 12px; font-weight: 600; color: var(--accent); margin-left: 6px; }
@@ -192,6 +200,11 @@
   <span class="status" title=""><span id="dot" class="dot"></span><span id="status">connecting…</span></span>
 </header>
 <main>
+  <div id="offline" class="offline" role="status" hidden>
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+    <div><b>This demo is offline.</b><p id="offline-text"></p></div>
+  </div>
+
   <p class="intro">Bid-rigging is when "competing" companies secretly agree who wins a public tender, and at what price. Auditors usually find it months later. <b>BidSentinel checks every tender the moment bidding closes</b>, so a suspicious contract can be stopped before it is signed.</p>
 
   <ol class="flow" id="flow" aria-label="How it works"></ol>
@@ -270,6 +283,10 @@ const POLL_MS = 2000, RETRY_MS = 10000;
 const TOKEN_KEY = "bidsentinel.actionToken";
 const TRY_ON = 'Add a scenario to the next free bidding round. Rounds close every minute, and a card appears under <b>Flagged tenders</b> once that round closes. Anyone can try it.';
 const TRY_OFF = "Simulation is unavailable right now. Try again shortly.";
+// The Confluent Cloud stack behind this demo was deleted after the hackathon. While OFFLINE is set, the page
+// shows a notice, keeps Simulate off and never polls /api/state (each poll would only retry a Kafka that is
+// gone). Set OFFLINE to null after rebuilding the stack (see "Run it" in the README) to bring the live page back.
+const OFFLINE = {since: "1 December 2026", screenshots: "https://github.com/fabrianivan/bidsentinel#screenshots"};
 let injectEnabled = null;
 let toastTimer = 0;
 
@@ -526,6 +543,22 @@ function setInject(enabled) {
   $("try-note").innerHTML = enabled ? TRY_ON : esc(TRY_OFF);
 }
 
+function showOffline() {
+  const link = (text) => `<a href="${esc(OFFLINE.screenshots)}" target="_blank" rel="noopener">${esc(text)}</a>`;
+  $("offline").hidden = false;
+  $("offline-text").innerHTML = `The Confluent Cloud resources behind it (Kafka, Flink, the Streaming Agent and the Lightning Tables) were shut down on ${esc(OFFLINE.since).replaceAll(" ", "&nbsp;")}, after the hackathon. This page gets no live data, and <b>Simulate</b> does nothing. ${link("See it running in the screenshots on GitHub")}.`;
+  $("dot").className = "dot down";
+  $("status").textContent = "Offline since " + OFFLINE.since;
+  injectEnabled = false;
+  for (const id of ["inject-cartel", "inject-outlier"]) $(id).disabled = true;
+  $("try-note").textContent = "Simulation is unavailable because the demo is offline.";
+  document.querySelector(".tokenbar").style.display = "none";
+  $("cases").innerHTML = `<div class="empty">No live data: the demo is offline. ${link("The screenshots on GitHub")} show flagged tenders and the agent's evidence.</div>`;
+  $("watchlist").innerHTML = `<tr><td colspan="6" class="muted">No live data: the demo is offline.</td></tr>`;
+  $("lt-status").textContent = "Lightning Table · offline";
+  $("bids").innerHTML = `<tr><td colspan="5" class="muted">No live bids: the demo is offline.</td></tr>`;
+}
+
 function render(s) {
   const st = s.status || {};
   setConnection(true, st);
@@ -543,6 +576,7 @@ function render(s) {
 let timer = 0, busy = false, again = false, failures = 0;
 
 async function refresh() {
+  if (OFFLINE) return;                 // nothing to poll: see OFFLINE
   if (busy) { again = true; return; }  // one request at a time; refresh again right after
   clearTimeout(timer);
   if (document.hidden) return;         // resumes on visibilitychange
@@ -648,7 +682,7 @@ for (const s of ["cartel", "outlier"]) {
 }
 
 renderFlow({});
-refresh();
+if (OFFLINE) showOffline(); else refresh();
 </script>
 </body>
 </html>
