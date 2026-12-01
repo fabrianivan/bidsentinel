@@ -13,3 +13,8 @@ terraform/*.tfstate.*
 terraform/terraform.tfvars
 terraform/crash.log
 .pytest_cache/
+
+# Local secrets
+terraform/cloud.env
+.env.workshop
+terraform/*.tfplan

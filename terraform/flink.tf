@@ -93,6 +93,9 @@ module "mcp_connection" {
   replace_trigger = var.mcp_endpoint
   flink           = local.flink
 
+  # Confluent stores this statement rewritten (token masked, options reordered).
+  ignore_statement_drift = true
+
   depends_on = [module.drop_mcp_connection]
 }
 

@@ -66,26 +66,32 @@ of a human **before the award**.
 
 ## 3. Results on Confluent Cloud
 
-Run end to end on Confluent Cloud (AWS `us-east-2`) with Claude Sonnet 4.6 through Managed
-Model Inference:
+Deployed from scratch with `terraform apply` into a fresh environment on Confluent Cloud
+(AWS `us-east-2`, Basic cluster), with Claude Sonnet 4.6 through Managed Model Inference, then
+driven from the dashboard:
 
 | Scenario | Rules flagged | Agent decided | Auditor |
 |---|---|---|---|
-| **Cartel**: 3 linked road contractors bid 97.6–99.2% of the estimate in the last 15 s | `SHARED_DIRECTOR, SHARED_IP, ESTIMATE_HUGGING, LATE_BURST, NEW_VENDOR` | **FREEZE_AWARD**, risk 0.98, alert sent | Confirmed |
-| **Outlier**: an honest manufacturer bids 52% of the estimate | `ABNORMALLY_LOW_BID` | **CLARIFY**, risk 0.15, no alert | Dismissed after a price breakdown |
+| **Cartel**: 3 linked road contractors bid 97.6–99.2% of the estimate in the last 15 s | `SHARED_DIRECTOR, SHARED_IP, ESTIMATE_HUGGING, LATE_BURST, NEW_VENDOR` | **FREEZE_AWARD**, risk 0.97, alert sent (15 tool calls) | Confirmed |
+| **Outlier**: an honest manufacturer bids 52% of the estimate | `ABNORMALLY_LOW_BID` | **CLARIFY**, risk 0.15, no alert (17 tool calls) | Dismissed after a price breakdown |
+| **Outlier again**, after the auditor's dismissal | `ABNORMALLY_LOW_BID` | **CLARIFY**, risk **0.12**; cites the dismissal: *"This directly lowers risk."* | n/a |
 | Normal traffic | none | not invoked | n/a |
 
-For the cartel, the agent called `get_vendor_profile` (×3), `find_related_vendors` (×3),
-`get_bid_history` (×2) and `search_past_cases`, then `send_alert`. Its headline was:
+For the cartel, the agent called `get_vendor_profile`, `find_related_vendors` and
+`get_bid_history` for all three vendors, then `search_past_cases` (twice) and
+`get_auditor_rulings`, and finally `send_alert`. Its headline was:
 
-> All three bidders are covertly linked via shared director, shared address, shared IP, and
-> a debarred predecessor company: classic bid-rotation cartel confirmed in prior case AC-2024-031.
+> All three bidders are linked by a shared director, shared address, shared IP, and ties to a
+> debarred cartel firm; bid histories confirm classic rotation — freeze award immediately.
 
-Once the agent was running, its investigation took about 30 seconds (from the first tool call
-to the alert). Expect roughly a minute from a round closing to the alert: the window closes on
-the next round's first bid, and then the agent runs. Auditor rulings published from the dashboard reached the MCP server within seconds, and
-`get_auditor_rulings` returned them per vendor. Section 19 lists exactly what has and hasn't
-been verified.
+**Timing:** each scenario landed in a round that closed about 45 s after injection. The risk
+signal appeared about 50 s after the round closed (the window closes on the next round's first
+bid, then two Flink hops). The investigation took about 70 s (15–17 tool calls). So expect
+roughly two minutes from the bids closing to the verdict. Auditor decisions reached the MCP
+server within seconds.
+
+The first prototype (before Terraform) produced the same verdicts (0.98 / 0.15) on a Standard
+cluster. Section 19 lists exactly what has and hasn't been verified.
 
 ## 4. Architecture
 
@@ -377,7 +383,8 @@ Outputs: `environment_id`, `kafka_cluster_id`, `kafka_bootstrap`, `schema_regist
 | **`stopped = !pipeline_running` on `10`, `20`, `80`** | Confluent supports stop and resume for CTAS and INSERT. Pausing keeps offsets and state, so resuming continues where it stopped. |
 | **`SECOND(4)` in the window interval** | `INTERVAL '120' SECOND` fails on Confluent Cloud: the value exceeds the default precision. |
 | **`time_sleep` after the role bindings** | Keys and topics created immediately after a role binding can fail with 403 while RBAC propagates. |
-| **`IF NOT EXISTS` on DDL** | Re-applies are idempotent. To change a prompt or rule, see 10.7. |
+| **`ignore_statement_drift` for the connection** | We found this during the real apply. Confluent stores `CREATE CONNECTION` rewritten (token masked, options reordered), so the text Terraform reads back never matches the config, and every apply tried to re-create the connection, failing with "already exists". The module now ignores statement-text drift for that one statement; endpoint changes still force a rebuild through `replace_trigger`. After the fix, a repeat `terraform plan` reports *No changes*. |
+| **`IF NOT EXISTS` on DDL** (including the connection) | Re-applies are idempotent and can never fail on an existing object. To change a prompt or rule, see 10.7. |
 
 ### 10.6 Operations
 
@@ -521,8 +528,8 @@ For a workshop environment you already have:
 6. **Precision.** Click *Inject outlier*. A 52% bid is flagged, but the agent only asks for a price breakdown (CLARIFY): the bidder is the manufacturer, and case AC-2025-007 shows the same pattern with no wrongdoing.
 7. **Learn.** Confirm the cartel and dismiss the outlier with a note. The rulings go to Kafka and the MCP server logs them, so the next investigation of these vendors takes them into account. Auditor agreement updates.
 
-**Closing line:** "Audits find this months after the money is spent. BidSentinel flagged it within
-about a minute of the bids closing, before the award."
+**Closing line:** "Audits find this months after the money is spent. BidSentinel flagged it about two
+minutes after the bids closed, before the award."
 
 ## 14. Testing and CI
 
@@ -602,21 +609,20 @@ Pause the pipeline between demos, and run `make tf-destroy` when the hackathon i
 ## 19. Verification status, limitations and roadmap
 
 **Verified on Confluent Cloud:**
-- the full detect → investigate → act loop, using the previous one-file SQL layout with the same rule logic;
-- the managed Claude model;
-- MCP over a cloudflared tunnel with a bearer token;
-- token redaction, and connection drop/recreate under a live tool;
-- the `SECOND(4)` interval and the `latest-offset` hint;
-- the dashboard reading real topics;
-- auditor decisions → Kafka → MCP server → `get_auditor_rulings`.
+- `terraform apply` into a fresh environment: stage 1 created 30 resources and stage 2 added 17, all statements running as the statements-runner account;
+- the generator, dashboard and MCP server working with the Terraform-generated keys and `.env`;
+- the full loop (detect → investigate → act → learn) with the results in section 3;
+- `pipeline_running=false` then `true` then `false`: all three jobs went STOPPED → RUNNING → STOPPED;
+- a repeat `terraform plan` reports *No changes*;
+- token redaction, and connection drop/recreate under a live tool (checked by hand);
+- the `SECOND(4)` interval and the `latest-offset` hint.
 
 **Verified locally:**
 - 22 unit tests;
-- `terraform validate` and `fmt`;
-- Terraform rendering of every SQL file (`terraform console`).
+- CI on GitHub (tests, generator smoke run, `terraform fmt`/`validate`).
 
 **Not yet verified:**
-- `terraform apply` into a fresh environment;
+- changing `mcp_endpoint` through Terraform (the drop + recreate + agent-job replacement path; the drop/recreate itself was checked by hand);
 - the reflection agent and anomaly detection in `sql/stretch/`.
 
 **Limitations:**
@@ -647,7 +653,7 @@ bidsentinel/
 │   └── stretch/                reflection agent, anomaly detection
 ├── terraform/
 │   ├── versions.tf  variables.tf  main.tf  iam.tf  kafka.tf  flink.tf  dotenv.tf  outputs.tf
-│   ├── modules/flink_statement/   stop/resume + replace-trigger wrapper
+│   ├── modules/flink_statement/   stop/resume, replace trigger, redacted-statement drift
 │   └── terraform.tfvars.example
 ├── tools/flink.py              Flink REST runner (pipeline, peek, rotate-mcp, …)
 ├── tests/                      22 offline tests
