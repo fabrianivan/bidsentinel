@@ -1,8 +1,12 @@
 # BidSentinel
 
 [![ci](https://github.com/fabrianivan/bidsentinel/actions/workflows/ci.yml/badge.svg)](https://github.com/fabrianivan/bidsentinel/actions/workflows/ci.yml)
+![1st Place: Confluent Streamhouse AI Day EMEA 2026](https://img.shields.io/badge/1st%20Place-Confluent%20Streamhouse%20AI%20Day%20EMEA%202026-FFB000?logo=confluent&logoColor=white)
 
 **An AI watchdog that catches bid-rigging in government tenders *before* the contract is signed, built on Confluent Intelligence.**
+
+> [!NOTE]
+> 🥇 **1st Place** in the 2-hour hackathon at **Confluent Streamhouse AI Day – EMEA** (1 December 2026).
 
 > [!WARNING]
 > **The live demo is offline.** The Confluent Cloud resources behind it (Kafka, Flink, the Streaming Agent and the Lightning Tables) were deleted on 1 December 2026, after the hackathon. The dashboard at https://bidsentinel-zeta.vercel.app still opens, but it gets no data and **Simulate** does nothing. The [screenshots](#screenshots) show the system while it was running. To bring it back on your own Confluent Cloud account, follow [Run it](#run-it).
