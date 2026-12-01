@@ -28,13 +28,26 @@ def kafka_configured() -> bool:
 
 
 def kafka_conf() -> dict:
-    return {
+    conf = {
         "bootstrap.servers": os.environ["BOOTSTRAP_SERVERS"],
         "security.protocol": "SASL_SSL",
         "sasl.mechanisms": "PLAIN",
         "sasl.username": os.environ["KAFKA_API_KEY"],
         "sasl.password": os.environ["KAFKA_API_SECRET"],
     }
+    # librdkafka needs to find CA certificates. Serverless runtimes (Vercel sets VERCEL=1) do not
+    # always expose a system bundle where it looks, so use certifi's; KAFKA_CA_LOCATION overrides.
+    ca = os.environ.get("KAFKA_CA_LOCATION")
+    if not ca and os.environ.get("VERCEL"):
+        try:
+            import certifi
+
+            ca = certifi.where()
+        except ImportError:  # pragma: no cover - certifi comes with requests
+            ca = None
+    if ca:
+        conf["ssl.ca.location"] = ca
+    return conf
 
 
 def schema_registry():

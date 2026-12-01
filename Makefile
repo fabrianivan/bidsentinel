@@ -2,7 +2,7 @@
 PY      ?= .venv/bin/python
 TF      ?= terraform -chdir=terraform
 
-.PHONY: help install test dry-run rup generator mcp tunnel dashboard pipeline rotate-mcp statements \
+.PHONY: help install test dry-run rup generator mcp deploy-vercel tunnel dashboard pipeline rotate-mcp statements \
         tf-init tf-plan tf-apply tf-pause tf-resume tf-destroy
 
 help: ## List targets
@@ -26,6 +26,9 @@ generator: ## Stream tenders and bids to Kafka (control API on :8090 for the das
 
 mcp: ## Run the agent's MCP tool server on :8000
 	$(PY) mcp_server.py
+
+deploy-vercel: ## Deploy the MCP tools + dashboard to Vercel (region cle1; run `vercel login` first)
+	$(PY) tools/deploy_vercel.py
 
 tunnel: ## Expose the MCP server publicly (prints the https URL)
 	cloudflared tunnel --url http://localhost:8000

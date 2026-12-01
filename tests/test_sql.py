@@ -20,7 +20,7 @@ def test_each_pipeline_file_is_one_statement_with_no_leftover_placeholders(monke
     monkeypatch.setenv("CONTEXT_API_SECRET", "GS")
     values = flink.template_vars()
     files = sorted(flink.PIPELINE_DIR.glob("*.sql"))
-    assert [f.name[:2] for f in files] == ["10", "19", "20", "30", "39", "40", "50", "55", "56", "59", "60", "70",
+    assert [f.name[:2] for f in files] == ["10", "19", "20", "30", "39", "40", "49", "50", "55", "56", "59", "60", "70",
                                            "75", "80", "85", "86", "90"]
     for f in files:
         stmts = flink.split_sql(flink.render(f.read_text(), values))
@@ -59,6 +59,21 @@ def test_agent_tools_match_the_mcp_server():
     allowed = re.search(r"'allowed_tools' = '([^']+)'", (flink.PIPELINE_DIR / "50_tool.sql").read_text()).group(1)
     served = {t.name for t in mcp_server.mcp._tool_manager.list_tools()}
     assert set(allowed.split(",")) == served
+
+
+def test_agent_investigates_every_vendor_in_one_call():
+    (stmt,) = flink.split_sql((flink.PIPELINE_DIR / "60_agent.sql").read_text())
+    assert stmt.startswith("CREATE AGENT IF NOT EXISTS bid_investigator")
+    assert "1. Call investigate_vendors once, with every vendor ID in the signal" in stmt
+    assert "2. Call search_past_cases once" in stmt
+    assert "call queryData once with topic_name vendor_risk_state" in stmt
+    assert "WHERE vendor_id IN (''V-001'', ''V-002'')" in stmt
+    assert "'max_iterations' = '10'" in stmt
+    for contract in ("call send_alert exactly once", '"action": "PROCEED|CLARIFY|FREEZE_AWARD"', '"tools_used"',
+                     "PROCEED (no credible concern)", "If auditors dismissed similar findings"):
+        assert contract in stmt, contract
+    prompt = stmt.split("USING PROMPT '", 1)[1].rsplit("'\nUSING TOOLS", 1)[0]
+    assert "'" not in prompt.replace("''", "")  # every quote inside the prompt literal is doubled
 
 
 def test_schema_files_parse_and_match_the_generator():

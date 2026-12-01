@@ -55,9 +55,9 @@ output "dashboard_action_token" {
 }
 
 locals {
-  lightning_tables = concat(confluent_rtce_topic.vendor_risk_state[*].topic_name, confluent_rtce_topic.auditor_decisions[*].topic_name)
+  lightning_table_names = concat(confluent_rtce_topic.vendor_risk_state[*].topic_name, confluent_rtce_topic.auditor_decisions[*].topic_name)
 }
 
 output "lightning_table" {
-  value = length(local.lightning_tables) > 0 ? "${join(", ", local.lightning_tables)} (query with SQL at ${local.lightning_sql_endpoint}, or over MCP at the Real-Time Context Engine)" : "not enabled"
+  value = length(local.lightning_table_names) > 0 ? "${join(", ", local.lightning_table_names)} (query with SQL at ${local.lightning_sql_endpoint}, or over MCP at the Real-Time Context Engine)" : "not enabled"
 }

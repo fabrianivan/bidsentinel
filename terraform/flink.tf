@@ -129,14 +129,27 @@ module "mcp_connection" {
   depends_on = [module.drop_mcp_connection]
 }
 
-module "tool" {
-  count     = local.agent_enabled ? 1 : 0
-  source    = "./modules/flink_statement"
-  name      = "${var.name}-50-tool"
-  statement = local.sql["50"]
-  flink     = local.flink
+module "drop_tool" {
+  count           = local.agent_enabled ? 1 : 0
+  source          = "./modules/flink_statement"
+  name            = "${var.name}-49-drop-tool"
+  statement       = local.sql["49"]
+  replace_trigger = local.agent_version
+  flink           = local.flink
 
   depends_on = [module.mcp_connection]
+}
+
+# Re-created together with the agent: CREATE TOOL IF NOT EXISTS alone would keep an old allow-list.
+module "tool" {
+  count           = local.agent_enabled ? 1 : 0
+  source          = "./modules/flink_statement"
+  name            = "${var.name}-50-tool"
+  statement       = local.sql["50"]
+  replace_trigger = local.agent_version
+  flink           = local.flink
+
+  depends_on = [module.drop_tool]
 }
 
 module "context_connection" {

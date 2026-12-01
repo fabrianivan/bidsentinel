@@ -14,3 +14,7 @@ round_seconds      = 60
 
 # Set to false to stop the long-running Flink jobs (and their CFU billing); true resumes them.
 pipeline_running = true
+
+# Real public SIRUP tenders (run `make rup` first) with Indonesian-style simulated vendors:
+# data_locale   = "id"
+# rup_data_path = "data/rup_public_2026.json"

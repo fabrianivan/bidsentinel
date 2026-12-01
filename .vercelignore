@@ -1,0 +1,27 @@
+# Files `vercel deploy` must never upload. Secrets first, then everything the function does not
+# need at runtime. schemas/, dashboard/, api/ and the root *.py modules ARE needed
+# (kafka_config.load_schema reads schemas/ at runtime), so they stay in.
+# Directories are listed without a trailing slash: `terraform/` would skip the files inside
+# but still upload an empty `terraform` entry (seen in `vercel deploy --dry`).
+
+# Secrets and local state
+.env
+.env.*
+*.tfstate*
+*.tfplan
+terraform
+alerts.log
+commands.txt
+.vercel
+.claude
+
+# Not needed at runtime
+.venv
+tests
+data
+sql
+.github
+__pycache__
+.pytest_cache
+*.pyc
+.DS_Store

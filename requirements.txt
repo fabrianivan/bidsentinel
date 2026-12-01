@@ -1,5 +1,8 @@
+# Runtime dependencies: local runs and the Vercel function (Vercel installs this file).
+# starlette and anyio come with mcp; test tools are in requirements-dev.txt.
 confluent-kafka[avro,schemaregistry]>=2.6
 mcp>=1.12,<2
 python-dotenv>=1.0
 requests>=2.31
 uvicorn>=0.30
+certifi>=2024.2

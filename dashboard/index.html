@@ -22,9 +22,11 @@
   header { display: flex; align-items: center; gap: 16px; padding: 14px 24px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; flex-wrap: wrap; }
   .brand { font-weight: 700; font-size: 18px; letter-spacing: -.01em; }
   .brand small { display: block; font-weight: 500; font-size: 12px; color: var(--muted); }
-  .status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; max-width: 100%; }
+  .status #status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
   .dot.live { background: var(--green); box-shadow: 0 0 0 0 var(--green); animation: pulse 2s infinite; }
+  .dot.down { background: var(--red); }
   @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(29,138,90,.5); } 70% { box-shadow: 0 0 0 8px rgba(29,138,90,0); } 100% { box-shadow: 0 0 0 0 rgba(29,138,90,0); } }
   .spacer { flex: 1; }
   button { font: inherit; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); padding: 7px 12px; cursor: pointer; }
@@ -67,6 +69,7 @@
   .spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.9s linear infinite; vertical-align: -2px; }
   @keyframes spin { to { transform: rotate(360deg); } }
   .empty { color: var(--muted); padding: 28px; text-align: center; border: 1px dashed var(--line); border-radius: 12px; }
+  .table-wrap { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; box-shadow: var(--shadow); }
   th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); font-size: 12px; white-space: nowrap; }
   th { color: var(--muted); font-weight: 600; }
@@ -81,10 +84,10 @@
   .ws.SUSPECTED { background: var(--amber-soft); color: var(--amber); }
   .ws.CLEARED_BY_AUDITOR { background: var(--green-soft); color: var(--green); }
   .ws.UNDER_REVIEW { background: var(--chip); color: var(--muted); }
-  .toast { position: fixed; bottom: 20px; right: 20px; background: var(--ink); color: var(--bg); padding: 10px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s; }
+  .toast { position: fixed; bottom: 20px; right: 20px; max-width: calc(100vw - 40px); background: var(--ink); color: var(--bg); padding: 10px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none; }
   .toast.show { opacity: .95; }
   @media (max-width: 1100px) { .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } .grid { grid-template-columns: 1fr; } }
-  @media (max-width: 560px) { header, main { padding-left: 16px; padding-right: 16px; } .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 560px) { header, main { padding-left: 16px; padding-right: 16px; } .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .toast { left: 16px; right: 16px; bottom: 16px; max-width: none; } }
 </style>
 </head>
 <body>
@@ -92,8 +95,8 @@
   <div class="brand">BidSentinel<small>Live procurement watchdog · Confluent Cloud</small></div>
   <span class="status"><span id="dot" class="dot"></span><span id="status">connecting…</span></span>
   <span class="spacer"></span>
-  <button id="inject-cartel" title="3 linked vendors bid 97-99% of the estimate at the last second">Inject cartel</button>
-  <button id="inject-outlier" title="An honest manufacturer bids 52% of the estimate">Inject outlier</button>
+  <button id="inject-cartel" disabled data-hint="3 linked vendors bid 97-99% of the estimate at the last second">Inject cartel</button>
+  <button id="inject-outlier" disabled data-hint="An honest manufacturer bids 52% of the estimate">Inject outlier</button>
 </header>
 <main>
   <section class="kpis" id="kpis"></section>
@@ -104,28 +107,55 @@
     </div>
     <div>
       <h2>Vendor watchlist <span class="lt" id="lt-status">· Lightning Table</span></h2>
-      <table style="margin-bottom:20px">
-        <thead><tr><th>Vendor</th><th>Status</th><th class="num">Flagged</th><th class="num">Frozen</th><th class="num">Auditor ✓/✗</th><th class="num">Max risk</th></tr></thead>
-        <tbody id="watchlist"><tr><td colspan="6" class="muted">No vendor has been flagged yet.</td></tr></tbody>
-      </table>
+      <div class="table-wrap" style="margin-bottom:20px">
+        <table>
+          <thead><tr><th>Vendor</th><th>Status</th><th class="num">Flagged</th><th class="num">Frozen</th><th class="num">Auditor ✓/✗</th><th class="num">Max risk</th></tr></thead>
+          <tbody id="watchlist"><tr><td colspan="6" class="muted">No vendor has been flagged yet.</td></tr></tbody>
+        </table>
+      </div>
       <h2>Live bids</h2>
-      <table>
-        <thead><tr><th>Time</th><th>Tender</th><th>Vendor</th><th class="num">% est.</th><th class="num">Left</th></tr></thead>
-        <tbody id="bids"></tbody>
-      </table>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Time</th><th>Tender</th><th>Vendor</th><th class="num">% est.</th><th class="num">Left</th></tr></thead>
+          <tbody id="bids"></tbody>
+        </table>
+      </div>
     </div>
   </section>
 </main>
-<div id="toast" class="toast"></div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 const time = (ms) => ms ? new Date(ms).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"}) : "";
-const drafts = {};  // keep typed notes across re-renders
+const drafts = {};               // keep typed notes across re-renders
+const openEvidence = new Set();  // keep expanded evidence lists open across re-renders
+const rendered = {};             // last data drawn per section: redraw only what changed
+const POLL_MS = 2000, RETRY_MS = 10000;
+const TOKEN_KEY = "bidsentinel.actionToken";
+const INJECT_OFF = "Needs the scenario commands topic: run terraform apply, then start bid_generator.py";
+let injectEnabled = false;
+let toastTimer = 0;
 
-function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); setTimeout(() => t.classList.remove("show"), 2600); }
+function toast(msg) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove("show"), 3200);
+}
+
+function changed(key, value) {
+  const json = JSON.stringify(value ?? null);
+  if (rendered[key] === json) return false;
+  rendered[key] = json;
+  return true;
+}
+
+// ------------------------------------------------------------------ rendering
 
 function renderKpis(k) {
+  k = k || {};
   const tiles = [
     ["Bids · last 5 min", k.bids_5m],
     ["Open tenders", k.open_tenders],
@@ -152,13 +182,13 @@ function renderCase(r) {
     const evidence = (c.evidence || []).map((e) => `<li>${esc(e)}</li>`).join("");
     const tools = (c.tools_used || []).map((t) => `<span class="chip">${esc(t)}</span>`).join("");
     body = `
-      ${score != null ? `<div class="risk"><div class="bar"><span style="width:${Math.round(score * 100)}%;background:${riskColor(score)}"></span></div><span class="score">${score.toFixed(2)}</span></div>` : ""}
+      ${score != null ? `<div class="risk"><div class="bar"><span style="width:${Math.round(Math.min(Math.max(score, 0), 1) * 100)}%;background:${riskColor(score)}"></span></div><span class="score">${esc(score.toFixed(2))}</span></div>` : ""}
       <div class="headline">${esc(c.headline || "")}</div>
-      ${evidence ? `<details><summary>Evidence (${(c.evidence || []).length})</summary><ul>${evidence}</ul></details>` : ""}
+      ${evidence ? `<details data-evidence="${esc(r.tender_id)}"${openEvidence.has(r.tender_id) ? " open" : ""}><summary>Evidence (${(c.evidence || []).length})</summary><ul>${evidence}</ul></details>` : ""}
       ${tools ? `<div class="chips">${tools}</div>` : ""}
-      ${r.decision ? `<div class="ruling">Auditor <b>${esc(r.decision.decision)}</b> this finding${r.decision.note ? `: “${esc(r.decision.note)}”` : ""} · ${time(r.decision.at)}</div>` : `
+      ${r.decision ? `<div class="ruling">Auditor <b>${esc(r.decision.decision)}</b> this finding${r.decision.note ? `: “${esc(r.decision.note)}”` : ""} · ${esc(time(r.decision.at))}</div>` : `
       <div class="actions">
-        <input placeholder="Note for the record (optional)" data-note="${esc(r.tender_id)}" value="${esc(drafts[r.tender_id] || "")}">
+        <input placeholder="Note for the record (optional)" aria-label="Note for the record" data-note="${esc(r.tender_id)}" value="${esc(drafts[r.tender_id] || "")}">
         <button class="primary" data-decide="CONFIRMED" data-tender="${esc(r.tender_id)}">Confirm</button>
         <button class="danger" data-decide="DISMISSED" data-tender="${esc(r.tender_id)}">Dismiss</button>
       </div>`}`;
@@ -171,11 +201,21 @@ function renderCase(r) {
   </article>`;
 }
 
+function renderCases(cases) {
+  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.note : null;
+  const caret = focused != null ? document.activeElement.selectionStart : null;
+  $("cases").innerHTML = cases.length ? cases.map(renderCase).join("") : `<div class="empty">No risk signals yet. Normal traffic raises none; inject a scenario.</div>`;
+  if (focused != null) {
+    const el = document.querySelector(`[data-note="${CSS.escape(focused)}"]`);
+    if (el) { el.focus(); const at = caret == null ? el.value.length : caret; el.setSelectionRange(at, at); }
+  }
+}
+
 function renderBids(bids) {
   $("bids").innerHTML = bids.map((b) => {
     const cls = b.pct >= 97 ? "hot" : b.pct < 60 ? "low" : "";
     const late = b.seconds_before_close <= 15 ? "hot" : "";
-    return `<tr><td>${time(b.at)}</td><td class="tid">${esc(b.tender_id)}</td><td class="vendor" title="${esc(b.vendor_name)}">${esc(b.vendor_name)}</td><td class="num ${cls}">${esc(b.pct)}</td><td class="num ${late}">${esc(b.seconds_before_close)}s</td></tr>`;
+    return `<tr><td>${esc(time(b.at))}</td><td class="tid">${esc(b.tender_id)}</td><td class="vendor" title="${esc(b.vendor_name)}">${esc(b.vendor_name)}</td><td class="num ${cls}">${esc(b.pct)}</td><td class="num ${late}">${esc(b.seconds_before_close)}s</td></tr>`;
   }).join("");
 }
 
@@ -183,7 +223,7 @@ function renderWatchlist(rows, status) {
   const ms = status && status.lightning_ms;
   $("lt-status").textContent = status && status.lightning === "live"
     ? `· Lightning Table · ${ms} ms` : `· Lightning Table · ${status ? status.lightning : "off"}`;
-  if (!rows || !rows.length) return;
+  if (!rows || !rows.length || !changed("watchlist", rows)) return;
   $("watchlist").innerHTML = rows.map((r) => {
     const risk = r.max_risk_score != null && r.max_risk_score !== "" ? Number(r.max_risk_score).toFixed(2) : "–";
     return `<tr><td class="vendor" title="${esc(r.vendor_name)}">${esc(r.vendor_id)} · ${esc(r.vendor_name)}</td>
@@ -193,45 +233,134 @@ function renderWatchlist(rows, status) {
   }).join("");
 }
 
-function render(s) {
-  const live = s.status && s.status.kafka === "live";
-  $("dot").className = "dot" + (live ? " live" : "");
-  $("status").textContent = live ? (s.status.error ? "live · " + s.status.error.slice(0, 60) : "live") : "connecting…";
-  $("inject-cartel").disabled = $("inject-outlier").disabled = !(s.status && s.status.generator_control);
-  renderKpis(s.kpis);
-  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.note : null;
-  $("cases").innerHTML = s.cases.length ? s.cases.map(renderCase).join("") : `<div class="empty">No risk signals yet. Normal traffic raises none; inject a scenario.</div>`;
-  if (focused) { const el = document.querySelector(`[data-note="${CSS.escape(focused)}"]`); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }
-  renderBids(s.bids);
-  renderWatchlist(s.watchlist, s.status);
+function setConnection(ok, st) {
+  const dot = $("dot"), label = $("status");
+  if (!ok) { dot.className = "dot down"; label.textContent = "reconnecting…"; label.title = ""; return; }
+  st = st || {};
+  const live = st.kafka === "live";
+  const err = st.error ? String(st.error) : "";
+  dot.className = "dot" + (live ? " live" : "");
+  label.textContent = live ? (err ? "live · " + err.slice(0, 60) : "live")
+    : st.kafka === "off" ? "Kafka not configured"
+    : st.kafka === "error" ? "Kafka unreachable · retrying" : "connecting…";
+  label.title = err || (st.kafka_ms != null ? `Last Kafka sync: ${st.kafka_ms} ms` : "");
 }
 
-document.addEventListener("input", (e) => { if (e.target.dataset.note) drafts[e.target.dataset.note] = e.target.value; });
+function setInject(enabled) {
+  injectEnabled = enabled;
+  for (const id of ["inject-cartel", "inject-outlier"]) {
+    const b = $(id);
+    b.disabled = !enabled;
+    b.title = enabled ? b.dataset.hint : INJECT_OFF;
+  }
+}
+
+function render(s) {
+  const st = s.status || {};
+  setConnection(true, st);
+  setInject(!!st.generator_control);
+  if (changed("kpis", s.kpis)) renderKpis(s.kpis);
+  if (changed("cases", s.cases)) renderCases(s.cases || []);
+  if (changed("bids", s.bids)) renderBids(s.bids || []);
+  renderWatchlist(s.watchlist, st);
+}
+
+// -------------------------------------------------------------------- polling
+
+let timer = 0, busy = false, again = false, failures = 0;
+
+async function refresh() {
+  if (busy) { again = true; return; }  // one request at a time; refresh again right after
+  clearTimeout(timer);
+  if (document.hidden) return;         // resumes on visibilitychange
+  busy = true;
+  try {
+    const res = await fetch("api/state", {cache: "no-store", headers: {Accept: "application/json"}});
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    render(await res.json());
+    failures = 0;
+  } catch (e) {
+    failures += 1;
+    setConnection(false);
+  } finally {
+    busy = false;
+    const delay = again ? 0 : failures ? RETRY_MS : POLL_MS;
+    again = false;
+    if (!document.hidden) timer = setTimeout(refresh, delay);
+  }
+}
+
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+
+// -------------------------------------------------------------------- actions
+
+function loadToken() { try { return localStorage.getItem(TOKEN_KEY) || ""; } catch (e) { return ""; } }
+function storeToken(value) {
+  try { if (value) localStorage.setItem(TOKEN_KEY, value); else localStorage.removeItem(TOKEN_KEY); }
+  catch (e) { /* storage blocked: the token lives for this page only */ }
+}
+let actionToken = loadToken();
+
+// POST an action; on 401 ask once for the action token, remember it and retry once.
+async function act(url, payload) {
+  const send = () => fetch(url, {
+    method: "POST",
+    headers: Object.assign({"Content-Type": "application/json"}, actionToken ? {"X-Action-Token": actionToken} : {}),
+    body: JSON.stringify(payload || {}),
+  });
+  let res = await send();
+  if (res.status === 401) {
+    const entered = window.prompt("This action needs the dashboard action token:");
+    if (entered && entered.trim()) {
+      actionToken = entered.trim();
+      storeToken(actionToken);
+      res = await send();
+      if (res.status === 401) { actionToken = ""; storeToken(""); }
+    }
+  }
+  let out = {};
+  try { out = await res.json(); } catch (e) { /* not JSON */ }
+  return {ok: res.ok, status: res.status, out};
+}
+
+document.addEventListener("input", (e) => { if (e.target.dataset && e.target.dataset.note) drafts[e.target.dataset.note] = e.target.value; });
+document.addEventListener("toggle", (e) => {
+  const id = e.target.dataset ? e.target.dataset.evidence : undefined;
+  if (id === undefined) return;
+  if (e.target.open) openEvidence.add(id); else openEvidence.delete(id);
+}, true);  // toggle does not bubble: listen while it is captured
 document.addEventListener("click", async (e) => {
   const btn = e.target.closest("[data-decide]");
   if (!btn) return;
   const tender_id = btn.dataset.tender;
   btn.disabled = true;
-  const res = await fetch("/api/decision", {method: "POST", headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({tender_id, decision: btn.dataset.decide, note: drafts[tender_id] || ""})});
-  const out = await res.json();
-  toast(res.ok ? `Decision on ${tender_id} published to Kafka` : out.error);
-  btn.disabled = false;
+  try {
+    const r = await act("api/decision", {tender_id, decision: btn.dataset.decide, note: drafts[tender_id] || ""});
+    if (r.ok) { delete drafts[tender_id]; toast(`Decision on ${tender_id} published to Kafka`); refresh(); }
+    else toast(r.out.error || `Decision failed (HTTP ${r.status})`);
+  } catch (err) {
+    toast("Network error: " + err.message);
+  } finally {
+    btn.disabled = false;
+  }
 });
 for (const s of ["cartel", "outlier"]) {
-  $("inject-" + s).addEventListener("click", async () => {
-    const res = await fetch("/api/inject/" + s, {method: "POST"});
-    const out = await res.json();
-    toast(res.ok ? `Injected ${s}: watch the next round close` : out.error);
+  const btn = $("inject-" + s);
+  btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    try {
+      const r = await act("api/inject/" + s);
+      toast(r.ok ? `Injected ${s}: the generator picks it up; watch the next round close` : (r.out.error || `Inject failed (HTTP ${r.status})`));
+    } catch (err) {
+      toast("Network error: " + err.message);
+    } finally {
+      btn.disabled = !injectEnabled;
+    }
   });
 }
 
-function connect() {
-  const es = new EventSource("/api/events");
-  es.onmessage = (m) => render(JSON.parse(m.data));
-  es.onerror = () => { $("dot").className = "dot"; $("status").textContent = "reconnecting…"; };
-}
-connect();
+setInject(false);
+refresh();
 </script>
 </body>
 </html>
