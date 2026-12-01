@@ -2,7 +2,7 @@
 PY      ?= .venv/bin/python
 TF      ?= terraform -chdir=terraform
 
-.PHONY: help install test dry-run generator mcp tunnel dashboard pipeline rotate-mcp statements \
+.PHONY: help install test dry-run rup generator mcp tunnel dashboard pipeline rotate-mcp statements \
         tf-init tf-plan tf-apply tf-pause tf-resume tf-destroy
 
 help: ## List targets
@@ -17,6 +17,9 @@ test: ## Run the unit tests (no cloud access)
 
 dry-run: ## Print simulated events without Kafka, with a cartel injected
 	$(PY) bid_generator.py --dry-run --inject cartel --duration 90
+
+rup: ## Fetch public SIRUP RUP packages (data/rup_public_2026.json) to use as tenders
+	$(PY) tools/load_rup.py --year 2026
 
 generator: ## Stream tenders and bids to Kafka (control API on :8090 for the dashboard)
 	$(PY) bid_generator.py --control-port 8090

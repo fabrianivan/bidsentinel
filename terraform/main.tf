@@ -63,3 +63,10 @@ resource "random_password" "mcp_token" {
   length  = 40
   special = false
 }
+
+# Required in the X-Action-Token header by the dashboard's POST endpoints (auditor
+# decisions, scenario injection) once it runs on a public URL.
+resource "random_password" "dashboard_action_token" {
+  length  = 24
+  special = false
+}

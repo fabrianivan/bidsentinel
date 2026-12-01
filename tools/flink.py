@@ -4,7 +4,7 @@
     python tools/flink.py sql "SHOW MODELS;"                 # run one statement, print results
     python tools/flink.py pipeline                           # run sql/pipeline/*.sql in order (templated)
     python tools/flink.py pipeline --only 10,20              # just the rule statements
-    python tools/flink.py pipeline --skip 39,40,50,60,70,75,80,90   # everything except the agent
+    python tools/flink.py pipeline --only 10,20,30           # rules + model (no agent yet)
     python tools/flink.py file sql/stretch/x.sql             # run every statement in a file, in order
     python tools/flink.py peek "SELECT * FROM risk_signals"  # read a streaming query for a while, then stop it
     python tools/flink.py list                               # statements created by this tool
@@ -196,6 +196,10 @@ def template_vars() -> dict:
         "mcp_connection": os.environ.get("MCP_CONNECTION", "bidsentinel-mcp"),
         "mcp_endpoint": os.environ.get("MCP_ENDPOINT", ""),
         "mcp_token": os.environ.get("MCP_API_KEY", ""),
+        "context_connection": os.environ.get("CONTEXT_CONNECTION", "bidsentinel-context"),
+        "context_endpoint": os.environ.get("CONTEXT_MCP_ENDPOINT", ""),
+        "context_key": os.environ.get("CONTEXT_API_KEY", ""),
+        "context_secret": os.environ.get("CONTEXT_API_SECRET", ""),
     }
 
 
@@ -205,7 +209,7 @@ def render(text: str, values: dict) -> str:
 
 
 def mask(sql: str) -> str:
-    return re.sub(r"('token'\s*=\s*')[^']*(')", r"\1******\2", sql)
+    return re.sub(r"('(?:token|password)'\s*=\s*')[^']*(')", r"\1******\2", sql)
 
 
 def run_pipeline_files(f: "Flink", prefixes: set[str] | None, skip: set[str]) -> None:
@@ -217,6 +221,8 @@ def run_pipeline_files(f: "Flink", prefixes: set[str] | None, skip: set[str]) ->
         raw = path.read_text()
         if "${mcp_" in raw and not (values["mcp_endpoint"] and values["mcp_token"]):
             sys.exit(f"{path.name} needs MCP_ENDPOINT and MCP_API_KEY (or skip it with --skip)")
+        if "${context_" in raw and not (values["context_endpoint"] and values["context_key"]):
+            sys.exit(f"{path.name} needs CONTEXT_MCP_ENDPOINT and CONTEXT_API_KEY/SECRET (or skip it with --skip)")
         for stmt in split_sql(render(raw, values)):
             print(f"\n--- {path.name}")
             st = run_one(f, stmt)

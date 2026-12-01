@@ -119,3 +119,26 @@ variable "dotenv_path" {
   type        = string
   default     = "../.env"
 }
+
+variable "lightning_tables" {
+  description = "Serve vendor_risk_state as a Lightning Table and give the agent the Real-Time Context Engine (AWS only)."
+  type        = bool
+  default     = true
+}
+
+variable "data_locale" {
+  description = "Synthetic vendor world: en (fictional EMEA) or id (fictional Indonesian, for SIRUP tenders). Written to .env."
+  type        = string
+  default     = "en"
+
+  validation {
+    condition     = contains(["en", "id"], var.data_locale)
+    error_message = "data_locale must be en or id."
+  }
+}
+
+variable "rup_data_path" {
+  description = "Public SIRUP RUP packages to use as tenders (tools/load_rup.py output, e.g. data/rup_public_2026.json). Empty = synthetic tenders."
+  type        = string
+  default     = ""
+}

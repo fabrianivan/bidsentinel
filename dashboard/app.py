@@ -2,7 +2,8 @@
 """BidSentinel live dashboard.
 
 Streams bids, risk signals and agent verdicts from Confluent Cloud into one page, and
-lets an auditor CONFIRM or DISMISS each finding. Decisions are published to the
+lets an auditor CONFIRM or DISMISS each finding. The vendor watchlist is read from the
+`vendor_risk_state` Lightning Table (Confluent Streamhouse) through its SQL query API. Decisions are published to the
 `auditor_decisions` topic, where the MCP server picks them up and the agent sees them
 on its next investigation (human in the loop).
 
@@ -23,6 +24,7 @@ import re
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import uuid
 from collections import OrderedDict, deque
@@ -90,7 +92,9 @@ class Board:
         self.signals: dict[str, dict] = {}
         self.cases: dict[str, dict] = {}
         self.decisions: dict[str, dict] = {}
-        self.status = {"kafka": "connecting", "error": None, "generator_control": bool(os.environ.get("GENERATOR_CONTROL_PORT"))}
+        self.status = {"kafka": "connecting", "error": None, "generator_control": bool(os.environ.get("GENERATOR_CONTROL_PORT")),
+                       "lightning": "off", "lightning_ms": None}
+        self.watchlist: list[dict] = []
 
     def _bump(self) -> None:
         self.version += 1
@@ -180,7 +184,18 @@ class Board:
                 },
                 "cases": rows[:40],
                 "bids": list(self.bids)[:40],
+                "watchlist": list(self.watchlist),
             }
+
+    def set_watchlist(self, rows: list[dict], ms: int) -> None:
+        order = {"CONFIRMED_RISK": 0, "SUSPECTED": 1, "UNDER_REVIEW": 2, "CLEARED_BY_AUDITOR": 3}
+        rows.sort(key=lambda r: (order.get(r.get("watch_status"), 9), -float(r.get("max_risk_score") or 0)))
+        with self.lock:
+            changed = rows != self.watchlist
+            self.watchlist = rows
+            self.status.update(lightning="live", lightning_ms=ms)
+            if changed:
+                self._bump()
 
     def _vendors(self, tender_id: str) -> list[str]:
         """Vendor IDs for a tender: from the signal, else the case, else the bids we saw
@@ -235,6 +250,52 @@ def consume_forever(board: Board, stop: threading.Event) -> None:
                 board.apply(msg.topic(), value, msg.timestamp()[1])
     finally:
         consumer.close()
+
+
+class LightningClient:
+    """Reads a Lightning Table through Confluent's query API (HTTP Basic, Global API key)."""
+
+    def __init__(self) -> None:
+        import base64
+        self.url = os.environ["LIGHTNING_SQL_ENDPOINT"]
+        token = base64.b64encode(f"{os.environ['CONTEXT_API_KEY']}:{os.environ['CONTEXT_API_SECRET']}".encode()).decode()
+        self.headers = {"Authorization": f"Basic {token}", "Content-Type": "application/json"}
+        self.catalog, self.database = os.environ["ENV_ID"], os.environ["KAFKA_CLUSTER_ID"]
+
+    @staticmethod
+    def configured() -> bool:
+        return all(os.environ.get(k) for k in ("LIGHTNING_SQL_ENDPOINT", "CONTEXT_API_KEY", "CONTEXT_API_SECRET",
+                                               "ENV_ID", "KAFKA_CLUSTER_ID"))
+
+    def query(self, sql: str, max_rows: int = 50) -> tuple[list[dict], int]:
+        import requests  # ships its own CA bundle (python.org macOS builds lack system CAs for urllib)
+
+        body = {"catalog_name": self.catalog, "database_name": self.database, "query": sql,
+                "options": {"max_result_rows": max_rows, "result_format": "JSON"},
+                "client_info": {"app": "bidsentinel-dashboard"}}
+        started = time.time()
+        r = requests.post(self.url, json=body, headers=self.headers, timeout=15)
+        ms = int((time.time() - started) * 1000)
+        if r.status_code != 200:
+            raise RuntimeError(f"HTTP {r.status_code}: {r.text[:160]}")
+        payload = r.json()
+        result = payload.get("result") or {}
+        cols = [c["name"].lower() for c in (result.get("schema") or {}).get("columns", [])]
+        return [dict(zip(cols, row)) for row in result.get("data") or []], ms
+
+
+def poll_lightning(board: Board, stop: threading.Event, interval: float = 5.0) -> None:
+    if not LightningClient.configured():
+        board.status.update(lightning="off")
+        return
+    client = LightningClient()
+    while not stop.is_set():
+        try:
+            rows, ms = client.query("SELECT * FROM vendor_risk_state")
+            board.set_watchlist(rows, ms)
+        except Exception as e:  # not provisioned yet, network blip, ...
+            board.status.update(lightning=f"waiting: {str(e)[:80]}")
+        stop.wait(interval)
 
 
 class DecisionPublisher:
@@ -348,6 +409,7 @@ def main() -> None:
 
     stop = threading.Event()
     threading.Thread(target=consume_forever, args=(BOARD, stop), daemon=True).start()
+    threading.Thread(target=poll_lightning, args=(BOARD, stop), daemon=True).start()
     print(f"BidSentinel dashboard on http://127.0.0.1:{args.port}", flush=True)
     try:
         uvicorn.run(build_app(BOARD), host="127.0.0.1", port=args.port, log_level="warning")

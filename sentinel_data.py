@@ -9,12 +9,24 @@ All agencies, companies and people here are fictional.
 
 from __future__ import annotations
 
+import os
 import random
 from dataclasses import asdict, dataclass, field
 from datetime import date, timedelta
+from pathlib import Path
+
+try:  # every process (generator, MCP server) must see the same BIDSENTINEL_LOCALE, so read .env here
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).resolve().with_name(".env"))
+except ImportError:  # pragma: no cover
+    pass
 
 SEED = 42
-CURRENCY = "EUR"
+# "en" (default): fictional EMEA world. "id": fictional Indonesian vendors and people, for use
+# with real public SIRUP tenders (tools/load_rup.py). Set the same value for every process.
+LOCALE = os.environ.get("BIDSENTINEL_LOCALE", "en").lower()
+CURRENCY = "IDR" if LOCALE == "id" else "EUR"
 
 # category -> (agency, (min_estimate, max_estimate), name suffix, tender titles)
 CATEGORIES: dict[str, tuple[str, tuple[int, int], str, list[str]]] = {
@@ -54,19 +66,59 @@ CATEGORIES: dict[str, tuple[str, tuple[int, int], str, list[str]]] = {
          "Printer fleet consumables", "Meeting room furniture"],
     ),
 }
+if LOCALE == "id":
+    CATEGORIES = {
+        "road_maintenance": ("Dinas Pekerjaan Umum dan Penataan Ruang – Kota Contoh", (4_000_000_000, 15_000_000_000),
+                             "Konstruksi", ["Peningkatan Jalan Lingkar", "Rehabilitasi Jembatan", "Pemeliharaan Berkala Jalan"]),
+        "medical_supplies": ("RSUD Kota Contoh", (600_000_000, 3_000_000_000), "Medika",
+                             ["Pengadaan Alat Kesehatan", "Pengadaan Bahan Medis Habis Pakai", "Pengadaan Obat"]),
+        "it_services": ("Dinas Komunikasi dan Informatika – Kota Contoh", (1_200_000_000, 6_000_000_000), "Teknologi",
+                        ["Pengembangan Sistem Informasi", "Pemeliharaan Aplikasi Layanan", "Penguatan Jaringan"]),
+        "school_construction": ("Dinas Pendidikan – Kota Contoh", (8_000_000_000, 30_000_000_000), "Bangunan",
+                                ["Pembangunan Ruang Kelas Baru", "Rehabilitasi Gedung Sekolah", "Pembangunan Laboratorium"]),
+        "office_supplies": ("Sekretariat Daerah – Kota Contoh", (150_000_000, 900_000_000), "Niaga",
+                            ["Pengadaan Alat Tulis Kantor", "Pengadaan Perlengkapan Kantor", "Pengadaan Furnitur Kantor"]),
+    }
+    _PREFIXES = ["Karya", "Bangun", "Mitra", "Sinar", "Cipta", "Nusa", "Bumi", "Duta", "Graha", "Tunas", "Harapan",
+                 "Mega", "Putra", "Surya", "Wijaya", "Anugerah", "Bina", "Cahaya", "Delta", "Eka", "Fajar",
+                 "Gemilang", "Indah", "Jaya"]
+    _LEGAL = ["Utama", "Mandiri", "Sejahtera", "Abadi", "Perkasa", "Lestari"]
+    _FIRST = ["Andi", "Budi", "Citra", "Dewi", "Eko", "Fitri", "Gita", "Hadi", "Indra", "Joko", "Kartika", "Lestari",
+              "Maya", "Nanda", "Oki", "Putri", "Rina", "Sari", "Teguh", "Umar", "Vina", "Wahyu", "Yanti", "Zaki"]
+    _LAST = ["Santoso", "Wijaya", "Hidayat", "Saputra", "Kusuma", "Pratama", "Nugroho", "Siregar", "Lubis",
+             "Hasibuan", "Halim", "Gunawan", "Setiawan", "Rahman", "Utomo", "Purnomo", "Susanto", "Tanjung",
+             "Nasution", "Harahap", "Sitompul", "Situmorang", "Panjaitan", "Sembiring"]
+    _TOWNS = ["Jakarta", "Bandung", "Surabaya", "Makassar"]
+else:
+    _TOWNS = ["Westhaven", "Lindmark", "Eastvale", "Northshire"]
+
 CATEGORY_NAMES = list(CATEGORIES)
 
-_PREFIXES = ["Northwind", "Bluestone", "Harbor", "Oakridge", "Silverline", "Redfern", "Kestrel",
-             "Lakeside", "Granite", "Evergreen", "Pinecrest", "Riverton", "Ashford", "Brightmoor",
-             "Coldwater", "Dunmore", "Fairhaven", "Glenrock", "Highgate", "Ironbridge", "Juniper",
-             "Kingsley", "Larkspur", "Millbrook"]
-_LEGAL = ["Ltd", "BV", "GmbH", "SA", "AB", "Oy"]
-_FIRST = ["Anna", "Pieter", "Sofia", "Lukas", "Marta", "Henrik", "Elena", "Tomas", "Ingrid", "Rafael",
-          "Clara", "Matteo", "Nadia", "Oskar", "Lea", "Viktor", "Irene", "Jakob", "Selma", "Dario",
-          "Freya", "Bruno", "Alma", "Emil"]
-_LAST = ["Verhoeven", "Lindqvist", "Moreau", "Kowalski", "Brandt", "Rossi", "Novak", "Fischer",
-         "Jansen", "Petrov", "Laine", "Duarte", "Haugen", "Keller", "Marchetti", "Sørensen",
-         "Varga", "Weber", "Costa", "Nilsson", "Dubois", "Horvat", "Berg", "Schmidt"]
+
+def _company(i: int, suffix: str) -> str:
+    if LOCALE == "id":
+        return f"{'CV' if i % 4 == 3 else 'PT'} {_PREFIXES[i]} {suffix} {_LEGAL[i % len(_LEGAL)]}"
+    return f"{_PREFIXES[i]} {suffix} {_LEGAL[i % len(_LEGAL)]}"
+
+
+def _address(n: int, i: int) -> str:
+    if LOCALE == "id":
+        return f"Jl. {_PREFIXES[(i * 5) % 24]} Raya No. {n}, {_TOWNS[i % 4]}"
+    return f"{n} {_PREFIXES[(i * 5) % 24]} Street, {_TOWNS[i % 4]}"
+
+
+if LOCALE != "id":
+    _PREFIXES = ["Northwind", "Bluestone", "Harbor", "Oakridge", "Silverline", "Redfern", "Kestrel",
+                 "Lakeside", "Granite", "Evergreen", "Pinecrest", "Riverton", "Ashford", "Brightmoor",
+                 "Coldwater", "Dunmore", "Fairhaven", "Glenrock", "Highgate", "Ironbridge", "Juniper",
+                 "Kingsley", "Larkspur", "Millbrook"]
+    _LEGAL = ["Ltd", "BV", "GmbH", "SA", "AB", "Oy"]
+    _FIRST = ["Anna", "Pieter", "Sofia", "Lukas", "Marta", "Henrik", "Elena", "Tomas", "Ingrid", "Rafael",
+              "Clara", "Matteo", "Nadia", "Oskar", "Lea", "Viktor", "Irene", "Jakob", "Selma", "Dario",
+              "Freya", "Bruno", "Alma", "Emil"]
+    _LAST = ["Verhoeven", "Lindqvist", "Moreau", "Kowalski", "Brandt", "Rossi", "Novak", "Fischer",
+             "Jansen", "Petrov", "Laine", "Duarte", "Haugen", "Keller", "Marchetti", "Sørensen",
+             "Varga", "Weber", "Costa", "Nilsson", "Dubois", "Horvat", "Berg", "Schmidt"]
 
 
 @dataclass
@@ -125,33 +177,40 @@ def _build_vendors() -> dict[str, Vendor]:
         vid = f"V-{i + 1:03d}"
         vendors[vid] = Vendor(
             vendor_id=vid,
-            name=f"{_PREFIXES[i]} {suffix} {_LEGAL[i % len(_LEGAL)]}",
+            name=_company(i, suffix),
             director_id=f"D-{100 + i:04d}",
             director_name=f"{_FIRST[i]} {_LAST[(i * 7) % len(_LAST)]}",
-            address=f"{rng.randint(1, 180)} {_PREFIXES[(i * 5) % 24]} Street, {['Westhaven', 'Lindmark', 'Eastvale', 'Northshire'][i % 4]}",
+            address=_address(rng.randint(1, 180), i),
             ip=f"{['192.0.2', '198.51.100', '203.0.113'][i % 3]}.{10 + i * 7}",
             registered_days_ago=rng.randint(400, 4000),
             categories=cats,
         )
 
     # Benign outlier: a manufacturer that sells direct, so its bids are genuinely low.
-    vendors["V-012"].name = "Brightwell Medical Manufacturing BV"
+    vendors["V-012"].name = "PT Sinar Medika Manufaktur" if LOCALE == "id" else "Brightwell Medical Manufacturing BV"
     vendors["V-012"].categories = ["medical_supplies"]
     vendors["V-012"].registered_days_ago = 2900
     vendors["V-012"].notes = ("Manufacturer, not a reseller: produces nitrile gloves and masks in its own plant. "
                               "Delivered 14 public contracts on time since 2019; no complaints on file.")
 
     # Bid-rigging ring in road maintenance.
-    ring_address = "48 Quarry Lane, Westhaven"
-    vendors["V-901"] = Vendor("V-901", "Apex Roadworks Ltd", "D-0777", "Jonas Merle", ring_address,
+    if LOCALE == "id":
+        names = ["PT Cahaya Jalan Perkasa", "PT Mitra Aspal Mandiri", "PT Puncak Infra Utama", "PT Graha Kontraktor Abadi"]
+        d1, d2 = "Joko Simanjuntak", "Ratna Simanjuntak"
+        ring_address, addr2, addr3 = "Jl. Tambang No. 48, Bandung", "Ruko Pelabuhan Blok C3, Bandung", "Jl. Gudang No. 7, Bandung"
+    else:
+        names = ["Apex Roadworks Ltd", "Meridian Paving Co Ltd", "Summit Infra Group Ltd", "Greyline Contracting Ltd"]
+        d1, d2 = "Jonas Merle", "Petra Merle"
+        ring_address, addr2, addr3 = "48 Quarry Lane, Westhaven", "Unit 3, 11 Harbour Road, Westhaven", "7 Mill Yard, Westhaven"
+    vendors["V-901"] = Vendor("V-901", names[0], "D-0777", d1, ring_address,
                               "198.51.100.77", 2100, ["road_maintenance"])
-    vendors["V-902"] = Vendor("V-902", "Meridian Paving Co Ltd", "D-0777", "Jonas Merle",
-                              "Unit 3, 11 Harbour Road, Westhaven", "203.0.113.200", 1650, ["road_maintenance"])
-    vendors["V-903"] = Vendor("V-903", "Summit Infra Group Ltd", "D-0778", "Petra Merle", ring_address,
+    vendors["V-902"] = Vendor("V-902", names[1], "D-0777", d1,
+                              addr2, "203.0.113.200", 1650, ["road_maintenance"])
+    vendors["V-903"] = Vendor("V-903", names[2], "D-0778", d2, ring_address,
                               "203.0.113.200", 12, ["road_maintenance"],
                               notes="Registered 12 days ago. No completed public contracts.")
-    vendors["V-950"] = Vendor("V-950", "Greyline Contracting Ltd", "D-0778", "Petra Merle",
-                              "7 Mill Yard, Westhaven", "198.51.100.90", 3300, ["road_maintenance"],
+    vendors["V-950"] = Vendor("V-950", names[3], "D-0778", d2,
+                              addr3, "198.51.100.90", 3300, ["road_maintenance"],
                               blacklisted=True,
                               blacklist_reason="Debarred 2025-02-14 for 3 years: coordinated bidding on road "
                                                "tenders (audit case AC-2024-031).")
@@ -246,6 +305,17 @@ PAST_CASES: list[dict] = [
         "tags": ["abnormally_low_bid", "it_services", "clarification"],
     },
 ]
+
+
+if LOCALE == "id":
+    _LOCAL = {"Westhaven": "Bandung", "Greyline Contracting": "PT Graha Kontraktor Abadi", "Northshire": "Kota Contoh",
+              "glove": "alat kesehatan", "gloves": "alat kesehatan"}
+    for _case in PAST_CASES:
+        for _k in ("title", "finding"):
+            for _old, _new in _LOCAL.items():
+                _case[_k] = _case[_k].replace(_old, _new)
+    VENDORS["V-012"].notes = ("Manufacturer, not a reseller: produces medical devices and consumables in its own plant. "
+                              "Delivered 14 public contracts on time since 2019; no complaints on file.")
 
 
 def related_vendors(vendor_id: str) -> dict:

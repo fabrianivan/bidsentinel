@@ -18,3 +18,11 @@ terraform/crash.log
 terraform/cloud.env
 .env.workshop
 terraform/*.tfplan
+
+# Public RUP extracts fetched by tools/load_rup.py
+data/
+
+# Vercel project link
+.vercel/
+.vercel
+.env*

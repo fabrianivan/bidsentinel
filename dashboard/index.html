@@ -74,6 +74,13 @@
   tr:last-child td { border-bottom: none; }
   .hot { color: var(--red); font-weight: 600; } .low { color: var(--amber); font-weight: 600; }
   .vendor { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+  .lt { text-transform: none; letter-spacing: 0; font-weight: 500; color: var(--accent); }
+  .muted { color: var(--muted); }
+  .ws { font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 5px; letter-spacing: .03em; }
+  .ws.CONFIRMED_RISK { background: var(--red-soft); color: var(--red); }
+  .ws.SUSPECTED { background: var(--amber-soft); color: var(--amber); }
+  .ws.CLEARED_BY_AUDITOR { background: var(--green-soft); color: var(--green); }
+  .ws.UNDER_REVIEW { background: var(--chip); color: var(--muted); }
   .toast { position: fixed; bottom: 20px; right: 20px; background: var(--ink); color: var(--bg); padding: 10px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s; }
   .toast.show { opacity: .95; }
   @media (max-width: 1100px) { .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } .grid { grid-template-columns: 1fr; } }
@@ -96,6 +103,11 @@
       <div id="cases"><div class="empty">No risk signals yet. Normal traffic raises none; inject a scenario.</div></div>
     </div>
     <div>
+      <h2>Vendor watchlist <span class="lt" id="lt-status">· Lightning Table</span></h2>
+      <table style="margin-bottom:20px">
+        <thead><tr><th>Vendor</th><th>Status</th><th class="num">Flagged</th><th class="num">Frozen</th><th class="num">Auditor ✓/✗</th><th class="num">Max risk</th></tr></thead>
+        <tbody id="watchlist"><tr><td colspan="6" class="muted">No vendor has been flagged yet.</td></tr></tbody>
+      </table>
       <h2>Live bids</h2>
       <table>
         <thead><tr><th>Time</th><th>Tender</th><th>Vendor</th><th class="num">% est.</th><th class="num">Left</th></tr></thead>
@@ -167,6 +179,20 @@ function renderBids(bids) {
   }).join("");
 }
 
+function renderWatchlist(rows, status) {
+  const ms = status && status.lightning_ms;
+  $("lt-status").textContent = status && status.lightning === "live"
+    ? `· Lightning Table · ${ms} ms` : `· Lightning Table · ${status ? status.lightning : "off"}`;
+  if (!rows || !rows.length) return;
+  $("watchlist").innerHTML = rows.map((r) => {
+    const risk = r.max_risk_score != null && r.max_risk_score !== "" ? Number(r.max_risk_score).toFixed(2) : "–";
+    return `<tr><td class="vendor" title="${esc(r.vendor_name)}">${esc(r.vendor_id)} · ${esc(r.vendor_name)}</td>
+      <td><span class="ws ${esc(r.watch_status)}">${esc((r.watch_status || "").replaceAll("_", " "))}</span></td>
+      <td class="num">${esc(r.tenders_flagged)}</td><td class="num">${esc(r.freeze_findings)}</td>
+      <td class="num">${esc(r.auditor_confirmed)}/${esc(r.auditor_dismissed)}</td><td class="num">${esc(risk)}</td></tr>`;
+  }).join("");
+}
+
 function render(s) {
   const live = s.status && s.status.kafka === "live";
   $("dot").className = "dot" + (live ? " live" : "");
@@ -177,6 +203,7 @@ function render(s) {
   $("cases").innerHTML = s.cases.length ? s.cases.map(renderCase).join("") : `<div class="empty">No risk signals yet. Normal traffic raises none; inject a scenario.</div>`;
   if (focused) { const el = document.querySelector(`[data-note="${CSS.escape(focused)}"]`); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }
   renderBids(s.bids);
+  renderWatchlist(s.watchlist, s.status);
 }
 
 document.addEventListener("input", (e) => { if (e.target.dataset.note) drafts[e.target.dataset.note] = e.target.value; });

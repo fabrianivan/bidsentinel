@@ -140,3 +140,26 @@ resource "confluent_api_key" "flink" {
 
   depends_on = [time_sleep.rbac_propagation]
 }
+
+# Global API key for the Lightning Table: the agent's Real-Time Context Engine connection and
+# the dashboard's Lightning query API both use it. Owned by the app service account, so it can
+# read only what that account may read (the Kafka cluster and Schema Registry subjects).
+resource "confluent_api_key" "app_global" {
+  count        = local.lightning_enabled ? 1 : 0
+  display_name = "${var.name}-app-global"
+  description  = "Global API key for Lightning Table queries (Real-Time Context Engine, query API)"
+
+  owner {
+    id          = confluent_service_account.app.id
+    api_version = confluent_service_account.app.api_version
+    kind        = confluent_service_account.app.kind
+  }
+
+  managed_resource {
+    id          = "global"
+    api_version = "global/v1"
+    kind        = "Global"
+  }
+
+  depends_on = [time_sleep.rbac_propagation]
+}

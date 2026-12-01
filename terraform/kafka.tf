@@ -53,3 +53,25 @@ resource "confluent_schema" "this" {
 
   depends_on = [confluent_kafka_topic.this]
 }
+
+# Scenario commands from the dashboard (wherever it runs, e.g. on Vercel) to bid_generator.py:
+# plain JSON, no schema. Only Terraform creates it; the apps never do. One hour of retention
+# is plenty: the generator ignores commands older than two minutes.
+resource "confluent_kafka_topic" "sim_commands" {
+  kafka_cluster {
+    id = confluent_kafka_cluster.this.id
+  }
+
+  topic_name       = "sim_commands"
+  partitions_count = 1
+  rest_endpoint    = confluent_kafka_cluster.this.rest_endpoint
+
+  config = {
+    "retention.ms" = "3600000"
+  }
+
+  credentials {
+    key    = confluent_api_key.app_kafka.id
+    secret = confluent_api_key.app_kafka.secret
+  }
+}

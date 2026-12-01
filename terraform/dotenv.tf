@@ -33,7 +33,19 @@ resource "local_sensitive_file" "dotenv" {
     ROUND_SECONDS=${var.round_seconds}
     LLM_MODEL=${var.llm_model}
 
+    CONTEXT_CONNECTION=${local.context_connection}
+    CONTEXT_MCP_ENDPOINT=${local.context_endpoint}
+    LIGHTNING_SQL_ENDPOINT=${local.lightning_sql_endpoint}
+    CONTEXT_API_KEY=${local.lightning_enabled ? confluent_api_key.app_global[0].id : ""}
+    CONTEXT_API_SECRET=${local.lightning_enabled ? confluent_api_key.app_global[0].secret : ""}
+    KAFKA_CLUSTER_ID=${confluent_kafka_cluster.this.id}
+
+    BIDSENTINEL_LOCALE=${var.data_locale}
+    RUP_DATA=${var.rup_data_path}
+
     GENERATOR_CONTROL_PORT=8090
     DASHBOARD_PORT=8080
+    DASHBOARD_ACTION_TOKEN=${random_password.dashboard_action_token.result}
+    SIM_COMMANDS_TOPIC=${confluent_kafka_topic.sim_commands.topic_name}
   EOT
 }

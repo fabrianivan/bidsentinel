@@ -58,3 +58,15 @@ def test_inject_needs_the_generator_control_port(monkeypatch):
     assert client.post("/api/inject/cartel").status_code == 503
     assert client.post("/api/inject/meteor").status_code == 404
     assert "BidSentinel" in client.get("/").text
+
+
+def test_watchlist_orders_confirmed_risk_first():
+    b = dash.Board()
+    b.set_watchlist([
+        {"vendor_id": "V-012", "watch_status": "CLEARED_BY_AUDITOR", "max_risk_score": "0.15"},
+        {"vendor_id": "V-901", "watch_status": "CONFIRMED_RISK", "max_risk_score": "0.97"},
+        {"vendor_id": "V-002", "watch_status": "UNDER_REVIEW", "max_risk_score": "0.12"},
+    ], 42)
+    s = b.snapshot()
+    assert [r["vendor_id"] for r in s["watchlist"]] == ["V-901", "V-002", "V-012"]
+    assert s["status"]["lightning"] == "live" and s["status"]["lightning_ms"] == 42

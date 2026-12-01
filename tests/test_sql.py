@@ -8,15 +8,20 @@ import bid_generator as g
 import flink
 
 ROOT = Path(__file__).resolve().parent.parent
-TF_VARS = {"round_seconds", "llm_model", "mcp_connection", "mcp_endpoint", "mcp_token"}
+TF_VARS = {"round_seconds", "llm_model", "mcp_connection", "mcp_endpoint", "mcp_token",
+           "context_connection", "context_endpoint", "context_key", "context_secret"}
 
 
 def test_each_pipeline_file_is_one_statement_with_no_leftover_placeholders(monkeypatch):
     monkeypatch.setenv("MCP_ENDPOINT", "https://example.trycloudflare.com/mcp")
     monkeypatch.setenv("MCP_API_KEY", "secret-token")
+    monkeypatch.setenv("CONTEXT_MCP_ENDPOINT", "https://mcp.us-east-2.aws.confluent.cloud/mcp/v1/context-engine/x")
+    monkeypatch.setenv("CONTEXT_API_KEY", "GK")
+    monkeypatch.setenv("CONTEXT_API_SECRET", "GS")
     values = flink.template_vars()
     files = sorted(flink.PIPELINE_DIR.glob("*.sql"))
-    assert [f.name[:2] for f in files] == ["10", "20", "30", "39", "40", "50", "60", "70", "75", "80", "90"]
+    assert [f.name[:2] for f in files] == ["10", "19", "20", "30", "39", "40", "50", "55", "56", "59", "60", "70",
+                                           "75", "80", "85", "86", "90"]
     for f in files:
         stmts = flink.split_sql(flink.render(f.read_text(), values))
         assert len(stmts) == 1, f.name
@@ -31,9 +36,17 @@ def test_templates_only_use_variables_terraform_provides():
     assert used <= TF_VARS
 
 
-def test_connection_token_is_masked_in_output():
-    sql = "CREATE CONNECTION x WITH ('type' = 'mcp_server', 'token' = 'abc123')"
-    assert "abc123" not in flink.mask(sql)
+def test_connection_secrets_are_masked_in_output():
+    sql = "CREATE CONNECTION x WITH ('type' = 'mcp_server', 'token' = 'abc123', 'password' = 'pw9')"
+    assert "abc123" not in flink.mask(sql) and "pw9" not in flink.mask(sql)
+
+
+def test_agent_uses_both_tool_sets_and_the_lightning_table():
+    agent = (flink.PIPELINE_DIR / "60_agent.sql").read_text()
+    assert "USING TOOLS bidsentinel_tools, bidsentinel_context" in agent
+    assert "vendor_risk_state" in agent and "queryData" in agent
+    table = (flink.PIPELINE_DIR / "85_vendor_risk_table.sql").read_text()
+    assert "PRIMARY KEY (`vendor_id`)" in table and "'kafka.cleanup-policy' = 'compact'" in table
 
 
 def test_split_sql_ignores_semicolons_in_strings_and_comments():

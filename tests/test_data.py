@@ -33,3 +33,16 @@ def test_benign_outlier_has_a_clean_record():
 def test_past_cases_match_the_cartel_flags():
     ids = [c["case_id"] for c in d.search_cases("SHARED_DIRECTOR ESTIMATE_HUGGING bid rotation")]
     assert "AC-2024-031" in ids
+
+
+def test_indonesian_locale_keeps_the_same_story(monkeypatch):
+    import importlib
+    monkeypatch.setenv("BIDSENTINEL_LOCALE", "id")
+    try:
+        idd = importlib.reload(d)
+        assert idd.CURRENCY == "IDR" and idd.VENDORS["V-901"].name.startswith("PT ")
+        assert {r["vendor_id"] for r in idd.related_vendors("V-903")["related_vendors"]} >= {"V-901", "V-902", "V-950"}
+        assert all("Westhaven" not in c["title"] + c["finding"] for c in idd.PAST_CASES)
+    finally:
+        monkeypatch.setenv("BIDSENTINEL_LOCALE", "en")
+        importlib.reload(d)

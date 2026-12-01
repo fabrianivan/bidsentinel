@@ -8,6 +8,9 @@ and honest vendors bid on them. While it runs you can inject scenarios:
     o + Enter   outlier: one honest manufacturer bids ~52% of the estimate (should be cleared)
     q + Enter   quit
 
+The dashboard's Inject buttons trigger the same scenarios, through the sim_commands
+Kafka topic (works wherever the dashboard runs, e.g. on Vercel) or --control-port (local).
+
 Keep it running during the demo: the steady normal traffic is what moves Flink's
 watermark forward so each round's window closes.
 
@@ -15,6 +18,7 @@ Usage:
     python bid_generator.py                     # produce to Confluent Cloud (reads .env)
     python bid_generator.py --dry-run           # print events as JSON lines, no Kafka
     python bid_generator.py --inject cartel     # inject a scenario right after start
+    python bid_generator.py --commands-topic "" # ignore scenario commands from Kafka
 """
 
 from __future__ import annotations
@@ -26,10 +30,12 @@ import json
 import os
 import queue
 import random
+import re
 import sys
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -38,6 +44,14 @@ from sentinel_data import BENIGN_OUTLIER, CATEGORIES, CATEGORY_NAMES, CURRENCY, 
 TENDERS_TOPIC = "tenders"
 BIDS_TOPIC = "bids"
 LATE_WINDOW_S = 15  # must match the LATE_BURST rule in sql/pipeline/10_tender_round_stats.sql
+
+# Scenario commands from the dashboard: plain JSON {"scenario", "requested_at" (epoch ms), "source"}.
+# Terraform creates the topic (terraform/kafka.tf); this script only reads it.
+SIM_COMMANDS_TOPIC = "sim_commands"  # default; env SIM_COMMANDS_TOPIC, option --commands-topic
+SCENARIO_CODES = {"cartel": "c", "outlier": "o"}  # scenario -> code on the command queue
+SCENARIO_NAMES = {code: name for name, code in SCENARIO_CODES.items()}
+COMMAND_MAX_AGE_MS = 120_000  # older commands are ignored: a restarted generator replays no old clicks
+COMMAND_MAX_AHEAD_MS = 60_000  # clock-skew allowance for commands stamped in the future
 
 SCHEMA_DIR = Path(__file__).with_name("schemas")
 TENDER_SCHEMA = json.loads((SCHEMA_DIR / "tender.avsc").read_text())
@@ -70,13 +84,7 @@ class KafkaSink:
         from confluent_kafka.serialization import MessageField, SerializationContext, StringSerializer
 
         self._ctx = (SerializationContext, MessageField)
-        kafka_conf = {
-            "bootstrap.servers": _env("BOOTSTRAP_SERVERS"),
-            "security.protocol": "SASL_SSL",
-            "sasl.mechanisms": "PLAIN",
-            "sasl.username": _env("KAFKA_API_KEY"),
-            "sasl.password": _env("KAFKA_API_SECRET"),
-        }
+        kafka_conf = _kafka_conf()
         self._ensure_topics(AdminClient(kafka_conf), NewTopic)
 
         sr = SchemaRegistryClient({
@@ -136,11 +144,137 @@ def _env(name: str) -> str:
     return value
 
 
+def _kafka_conf() -> dict:
+    return {
+        "bootstrap.servers": _env("BOOTSTRAP_SERVERS"),
+        "security.protocol": "SASL_SSL",
+        "sasl.mechanisms": "PLAIN",
+        "sasl.username": _env("KAFKA_API_KEY"),
+        "sasl.password": _env("KAFKA_API_SECRET"),
+    }
+
+
+# ------------------------------------------------------------- commands from Kafka
+
+def parse_command(value: bytes | None, now_ms: int) -> str | None:
+    """One record of the commands topic -> "c" (cartel), "o" (outlier) or None (ignore it).
+
+    The dashboard writes {"scenario": "cartel"|"outlier", "requested_at": <epoch ms>, ...}.
+    Ignored: malformed JSON, an unknown scenario (so a record can never quit the generator),
+    and a requested_at more than 120 s before or more than 60 s after now_ms.
+    """
+    try:
+        data = json.loads(value)
+    except (TypeError, ValueError, RecursionError):  # None (tombstone), bad UTF-8, bad JSON
+        return None
+    if not isinstance(data, dict):
+        return None
+    scenario, requested_at = data.get("scenario"), data.get("requested_at")
+    if not isinstance(scenario, str) or scenario not in SCENARIO_CODES:
+        return None
+    if isinstance(requested_at, bool) or not isinstance(requested_at, (int, float)):
+        return None
+    if not now_ms - COMMAND_MAX_AGE_MS <= requested_at <= now_ms + COMMAND_MAX_AHEAD_MS:
+        return None  # also rejects NaN and infinities
+    return SCENARIO_CODES[scenario]
+
+
+def commands_topic_from(option: str | None) -> str:
+    """--commands-topic wins ("" = off); else $SIM_COMMANDS_TOPIC; else sim_commands."""
+    if option is not None:
+        return option
+    return os.environ.get("SIM_COMMANDS_TOPIC") or SIM_COMMANDS_TOPIC
+
+
+def topic_pattern(topic: str) -> str:
+    """Subscription regex for exactly `topic`. librdkafka treats names starting with ^ as
+    patterns, which may match nothing yet: the consumer starts before the topic exists and
+    picks it up once Terraform has created it. The generator never creates it."""
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,249}", topic):
+        raise ValueError(f"not a valid Kafka topic name: {topic!r}")
+    return "^" + topic.replace(".", "\\.") + "$"
+
+
+def command_consumer_conf(kafka_conf: dict) -> dict:
+    """A fresh consumer group per run, starting at the end of the topic: each generator sees
+    only the commands sent while it runs, and there are no offsets to commit."""
+    return {
+        **kafka_conf,
+        "group.id": f"bidsentinel-generator-{uuid.uuid4().hex[:12]}",
+        "auto.offset.reset": "latest",
+        "enable.auto.commit": False,
+        "allow.auto.create.topics": False,
+        "topic.metadata.refresh.interval.ms": 10000,  # notice a newly created topic within ~10 s
+    }
+
+
+def consume_commands(consumer, topic: str, commands: queue.Queue, log, stop: threading.Event) -> None:
+    """Put scenario commands from Kafka on the command queue, next to the keyboard's, until
+    `stop` is set. This is how a remote (serverless) dashboard drives the simulation."""
+    last_error = None
+    try:
+        consumer.subscribe([topic_pattern(topic)])
+        log(f"scenario commands from Kafka topic '{topic}'")
+        while not stop.is_set():
+            msg = consumer.poll(1.0)
+            if msg is None:
+                continue
+            err = msg.error()
+            if err is not None:
+                if str(err) != last_error:  # transient errors repeat while they last: log each once
+                    last_error = str(err)
+                    log(f"command consumer: {err}")
+                if err.fatal():
+                    break
+                continue
+            last_error = None
+            code = parse_command(msg.value(), int(time.time() * 1000))
+            if code is None:
+                log(f"ignored command on {topic} (malformed, unknown scenario or stale): {(msg.value() or b'')[:80]!r}")
+                continue
+            log(f">>> command from Kafka: {SCENARIO_NAMES[code]}")
+            commands.put(code)
+    except Exception as e:  # never take the generator down because of the command channel
+        log(f"command consumer stopped: {e}")
+    finally:
+        try:
+            consumer.close()
+        except Exception:
+            pass
+
+
+def start_command_consumer(topic: str, commands: queue.Queue, log) -> Callable[[], None]:
+    """Run consume_commands on a daemon thread; returns a function that stops it."""
+    from confluent_kafka import Consumer
+
+    stop = threading.Event()
+    consumer = Consumer(command_consumer_conf(_kafka_conf()))
+    thread = threading.Thread(target=consume_commands, args=(consumer, topic, commands, log, stop),
+                              name="sim-commands", daemon=True)
+    thread.start()
+
+    def stop_consumer() -> None:
+        stop.set()
+        thread.join(timeout=5)
+
+    return stop_consumer
+
+
 # ----------------------------------------------------------------------- simulation
 
+def load_rup(path: str | None) -> dict[str, list[dict]]:
+    """Public SIRUP RUP packages per category (tools/load_rup.py). Empty dict = synthetic tenders."""
+    if not path:
+        return {}
+    data = json.loads(Path(path).read_text())
+    return {c: p for c, p in data.get("packages", {}).items() if p}
+
+
 class Simulator:
-    def __init__(self, sink, round_s: int, tenders_per_round: int, seed: int | None, quiet: bool) -> None:
+    def __init__(self, sink, round_s: int, tenders_per_round: int, seed: int | None, quiet: bool,
+                 rup: dict[str, list[dict]] | None = None) -> None:
         self.sink = sink
+        self.rup = rup or {}
         self.round_s = round_s
         self.tenders_per_round = tenders_per_round
         self.rng = random.Random(seed)
@@ -166,14 +300,19 @@ class Simulator:
         self.tender_counter[round_id] = n
         agency, (lo, hi), _, titles = CATEGORIES[category]
         opens, closes = self.round_bounds(round_id)
+        title, estimate, currency = self.rng.choice(titles), float(round(self.rng.uniform(lo, hi), -3)), CURRENCY
+        if self.rup.get(category):  # a real, publicly announced SIRUP package
+            pkg = self.rng.choice(self.rup[category])
+            agency, estimate, currency = pkg["agency"], float(pkg["owner_estimate"]), pkg.get("currency", "IDR")
+            title = f"{pkg['title'][:110]} (RUP {pkg['rup_id']})"
         tender = {
             "tender_id": f"T{round_id % 100000:05d}-{n}",
             "round_id": round_id,
             "agency": agency,
-            "title": self.rng.choice(titles),
+            "title": title,
             "category": category,
-            "owner_estimate": float(round(self.rng.uniform(lo, hi), -3)),
-            "currency": CURRENCY,
+            "owner_estimate": estimate,
+            "currency": currency,
             "opens_at": int(opens * 1000),
             "closes_at": int(closes * 1000),
         }
@@ -193,7 +332,7 @@ class Simulator:
             "vendor_age_days": vendor.registered_days_ago,
             "owner_estimate": tender["owner_estimate"],
             "amount": float(round(tender["owner_estimate"] * pct, -1)),
-            "currency": CURRENCY,
+            "currency": tender["currency"],
             "seconds_before_close": max(0, int(closes - at)),
             "submitted_at": 0,  # set when actually sent
         }
@@ -342,6 +481,11 @@ def main() -> None:
     p.add_argument("--duration", type=float, help="stop after N seconds (default: run until q)")
     p.add_argument("--seed", type=int, help="random seed for reproducible runs")
     p.add_argument("--quiet", action="store_true", help="no human-readable log on stderr")
+    p.add_argument("--rup", default=None,
+                   help="public SIRUP packages to use as tenders (tools/load_rup.py output); default: $RUP_DATA")
+    p.add_argument("--commands-topic", default=None,
+                   help="Kafka topic the dashboard sends scenario commands to; \"\" = don't read it "
+                        f"(default: $SIM_COMMANDS_TOPIC or {SIM_COMMANDS_TOPIC}; not used with --dry-run)")
     args = p.parse_args()
 
     try:
@@ -350,8 +494,18 @@ def main() -> None:
     except ImportError:
         pass
 
+    commands_topic = "" if args.dry_run else commands_topic_from(args.commands_topic)
+    if commands_topic:
+        try:
+            topic_pattern(commands_topic)
+        except ValueError as e:
+            p.error(f"--commands-topic: {e}")
+
     sink = DryRunSink() if args.dry_run else KafkaSink()
-    sim = Simulator(sink, args.round_seconds, args.tenders_per_round, args.seed, args.quiet)
+    rup = load_rup(args.rup or os.environ.get("RUP_DATA"))
+    sim = Simulator(sink, args.round_seconds, args.tenders_per_round, args.seed, args.quiet, rup)
+    if rup:
+        sim.log(f"tenders from public SIRUP RUP data: {sum(len(v) for v in rup.values())} packages")
     commands: queue.Queue = queue.Queue()
     for scenario in args.inject:
         commands.put(scenario[0])
@@ -360,6 +514,8 @@ def main() -> None:
     threading.Thread(target=_read_stdin, args=(commands,), daemon=True).start()
     if args.control_port:
         _serve_control(args.control_port, commands, sim.log)
+    # ...and from the dashboard wherever it runs, through Kafka.
+    stop_commands = start_command_consumer(commands_topic, commands, sim.log) if commands_topic else None
     if sys.stdin.isatty():
         sim.log("running. Type c + Enter for cartel, o + Enter for outlier, q + Enter to quit.")
     try:
@@ -367,6 +523,8 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        if stop_commands:
+            stop_commands()
         sink.close()
 
 

@@ -9,8 +9,20 @@ evidence is strong, it recommends freezing the award and alerts the audit team b
 contract is signed. Auditors confirm or dismiss each finding on a live dashboard, and their
 rulings flow back through Kafka into the agent's next investigation.
 
-Everything (environment, Kafka, Schema Registry, Flink, identities, keys, topics, schemas
-and every Flink statement) is provisioned with **Terraform**.
+BidSentinel keeps each vendor's live risk in a **Streamhouse** table, served as a Confluent
+**Lightning Table**. The agent queries it through the Real-Time Context Engine and the dashboard
+through the SQL API. Tenders can come from **real public RUP packages announced on SIRUP**
+(Indonesia's national procurement-plan system).
+
+Everything (environment, Kafka, Schema Registry, Flink, identities, keys, topics, schemas, the
+Lightning Table and every Flink statement) is provisioned with **Terraform**.
+
+| Hackathon requirement | Where BidSentinel meets it |
+|---|---|
+| Confluent Intelligence: **Streaming Agents** | `CREATE AGENT bid_investigator` + `AI_RUN_AGENT` over every risk signal, with tools over MCP |
+| Confluent Intelligence: **Managed Model Inference** | `CREATE MODEL … 'provider' = 'confluent'` (Claude Sonnet 4.6, no LLM keys) |
+| Streamhouse: **Lightning Tables** | `vendor_risk_state` (upsert, primary key `vendor_id`) served by `confluent_rtce_topic`, queried by the agent over the Real-Time Context Engine (`getMetadata`, `queryData`) and by the dashboard over the SQL API |
+| A critical business problem | Bid-rigging in public procurement, caught before the award, on real public SIRUP tenders |
 
 > All agencies, companies and people in the data are fictional.
 
@@ -25,8 +37,8 @@ and every Flink statement) is provisioned with **Terraform**.
 5. [Data model](#5-data-model)
 6. [Stream processing with Flink SQL](#6-stream-processing-with-flink-sql)
 7. [The agent](#7-the-agent)
-8. [Human in the loop](#8-human-in-the-loop)
-9. [Dashboard](#9-dashboard)
+8. [Human in the loop](#8-human-in-the-loop) · [Streamhouse: the Lightning Table](#8a-streamhouse-the-lightning-table) · [Real public SIRUP tenders](#8b-real-public-sirup-tenders)
+9. [Dashboard](#9-dashboard) · [Serverless on Vercel](#9a-serverless-on-vercel)
 10. [Infrastructure as code (Terraform)](#10-infrastructure-as-code-terraform)
 11. [Quick start with Terraform](#11-quick-start-with-terraform)
 12. [Alternative: an existing environment, without Terraform](#12-alternative-an-existing-environment-without-terraform)
@@ -75,6 +87,7 @@ driven from the dashboard:
 | **Cartel**: 3 linked road contractors bid 97.6–99.2% of the estimate in the last 15 s | `SHARED_DIRECTOR, SHARED_IP, ESTIMATE_HUGGING, LATE_BURST, NEW_VENDOR` | **FREEZE_AWARD**, risk 0.97, alert sent (15 tool calls) | Confirmed |
 | **Outlier**: an honest manufacturer bids 52% of the estimate | `ABNORMALLY_LOW_BID` | **CLARIFY**, risk 0.15, no alert (17 tool calls) | Dismissed after a price breakdown |
 | **Outlier again**, after the auditor's dismissal | `ABNORMALLY_LOW_BID` | **CLARIFY**, risk **0.12**; cites the dismissal: *"This directly lowers risk."* | n/a |
+| **Cartel, after the Lightning Table went live** | all 5 collusion flags | **FREEZE_AWARD**, risk 0.99. Called `getMetadata`/`queryData` on `vendor_risk_state` and cited *"All three vendors carry watch_status=CONFIRMED_RISK… Zero dismissals"* | n/a |
 | Normal traffic | none | not invoked | n/a |
 
 For the cartel, the agent called `get_vendor_profile`, `find_related_vendors` and
@@ -115,6 +128,9 @@ flowchart LR
     C[("cases")]
     AL[("agent_log")]
     AD[("auditor_decisions")]
+    S86["86 vendor_risk_state<br/>upsert · PK vendor_id"]
+    LT[["Lightning Table<br/>vendor_risk_state"]]
+    RTCE["Real-Time Context Engine<br/>(managed MCP)"]
     LLM["Managed model<br/>Claude Sonnet 4.6"]
   end
 
@@ -126,6 +142,9 @@ flowchart LR
   S80 <-->|"MCP tool calls<br/>(HTTPS tunnel, bearer token)"| MCP
   S80 --> C
   S80 --> AL
+  C & AD & B --> S86 --> LT
+  S80 <-->|"queryData"| RTCE --> LT
+  LT -->|"SQL API"| DASH
   T & B & RS & C --> DASH
   DASH -- "CONFIRMED / DISMISSED" --> AD
   AD --> MCP
@@ -212,15 +231,21 @@ render the same files with the same `${variable}` placeholders.
 | File | Statement | Kind | Runs continuously | Purpose |
 |---|---|---|---|---|
 | `10_tender_round_stats.sql` | `CREATE TABLE … AS` | CTAS | yes | Tumbling window = one round; per-tender counts, distinct directors/IPs, min/max bid, late bids, new vendors |
+| `19_drop_risk_signals.sql` | `DROP TABLE IF EXISTS` | DDL | no | Re-run by Terraform when the rules change, so `risk_signals` is rebuilt |
 | `20_risk_signals.sql` | `CREATE TABLE … AS` | CTAS | yes | Joins `tenders`, applies the rules, keeps flagged tenders, builds `signal_summary` (the agent's prompt) |
 | `30_model.sql` | `CREATE MODEL` | DDL | no | Managed Claude via `provider = 'confluent'` (no LLM keys) |
 | `39_drop_mcp_connection.sql` | `DROP CONNECTION IF EXISTS` | DDL | no | Part of endpoint rotation (see 10.5) |
 | `40_mcp_connection.sql` | `CREATE CONNECTION` | DDL | no | `mcp_server` type, streamable HTTP, bearer token |
 | `50_tool.sql` | `CREATE TOOL` | DDL | no | Allows the 6 MCP tools |
-| `60_agent.sql` | `CREATE AGENT` | DDL | no | Prompt, model, tools, `max_iterations = 14` |
+| `55_context_connection.sql` | `CREATE CONNECTION` | DDL | no | Real-Time Context Engine (managed MCP for Lightning Tables), Basic auth with a Global API key |
+| `56_context_tool.sql` | `CREATE TOOL` | DDL | no | Allows `getMetadata`, `queryData` |
+| `59_drop_agent.sql` | `DROP AGENT IF EXISTS` | DDL | no | Re-run by Terraform when the agent changes, so prompt and tool changes take effect |
+| `60_agent.sql` | `CREATE AGENT` | DDL | no | Prompt, model, both tool sets, `max_iterations = 18` |
 | `70_agent_log.sql` | `CREATE TABLE` | DDL | no | System log table for every model message and tool call |
 | `75_cases_table.sql` | `CREATE TABLE` | DDL | no | Explicit sink, so the agent job can be replaced without losing data |
 | `80_cases.sql` | `INSERT INTO … AI_RUN_AGENT` | DML | yes | The agent job; reads `risk_signals` from the latest offset |
+| `85_vendor_risk_table.sql` | `CREATE TABLE` | DDL | no | Upsert table, primary key `vendor_id`, compacted topic: the Lightning Table's source |
+| `86_vendor_risk_state.sql` | `INSERT INTO … GROUP BY vendor_id` | DML | yes | Every finding (`cases`) and ruling (`auditor_decisions`), attributed to each bidder via `bids` |
 | `90_case_board.sql` | `CREATE VIEW` | DDL | no | Extracts `action`, `risk_score`, `headline` with `REGEXP_EXTRACT` (robust to markdown-wrapped JSON) |
 
 ### Red-flag rules (`20_risk_signals.sql`)
@@ -260,7 +285,8 @@ GPT-5.4 on Azure; Gemini on Google Cloud).
 | `find_related_vendors(vendor_id)` | vendors sharing a director, address or IP; the director's former companies | hidden links the bid stream can't show |
 | `get_bid_history(vendor_id)` | tenders bid/won, average bid %, most frequent co-bidders, recent tenders | bid rotation |
 | `search_past_cases(query)` | closed audit cases and outcomes | precedent, including benign ones |
-| `get_auditor_rulings(vendor_id)` | how auditors ruled on earlier findings about this vendor | calibration from human feedback |
+| `get_auditor_rulings(vendor_id)` | how auditors ruled on earlier findings about this vendor, with notes | calibration from human feedback |
+| `getMetadata`, `queryData` (Real-Time Context Engine) | live rows of the `vendor_risk_state` Lightning Table | each vendor's current risk across all tenders, in one lookup |
 | `send_alert(tender_id, action, risk_score, headline)` | delivery status | Slack or console alert, FREEZE_AWARD only |
 
 **Decision policy** (`60_agent.sql`):
@@ -295,12 +321,64 @@ server prints each tool call as it happens.
 4. On the next signal involving those vendors, step 5 of the agent's prompt calls `get_auditor_rulings`. Repeated dismissals lower the risk score, with the reason stated; confirmations strengthen the case.
 5. The dashboard's **Auditor agreement** KPI is the share of findings auditors confirmed, a running precision estimate for the agent.
 
+## 8a. Streamhouse: the Lightning Table
+
+`vendor_risk_state` is the current state of every vendor BidSentinel has seen in a finding,
+one row per vendor:
+
+| Column | Meaning |
+|---|---|
+| `vendor_id` (primary key), `vendor_name` | the bidder |
+| `tenders_flagged` | tenders where BidSentinel raised a finding involving the vendor |
+| `freeze_findings`, `clarify_findings` | findings by recommended action |
+| `max_risk_score` | highest risk score so far (0–1) |
+| `auditor_confirmed`, `auditor_dismissed` | human rulings on those findings |
+| `last_flagged_tender` | most recent finding |
+| `watch_status` | `CONFIRMED_RISK` › `SUSPECTED` › `UNDER_REVIEW` › `CLEARED_BY_AUDITOR` |
+
+**How it's built:**
+- Flink statement `86` joins `cases` and `auditor_decisions` to `bids`, so every finding and ruling is attributed to each bidder on that tender.
+- It aggregates per vendor into an upsert table on a compacted topic (`85`).
+- Terraform's `confluent_rtce_topic` turns that topic into a **Lightning Table**, a read-only, low-latency serving copy maintained by Confluent.
+
+**Who reads it:**
+- **The agent**, through the **Real-Time Context Engine**: Confluent's managed MCP server, connected with a Global API key owned by the least-privileged `app` service account (`55`, `56`). Step 5 of the prompt makes it call `queryData`, for example `SELECT * FROM vendor_risk_state WHERE vendor_id IN ('V-901','V-902')`.
+- **The dashboard**, through the Lightning Table SQL API (`https://sql.<region>.aws.confluent.cloud/query/v1`). The vendor watchlist refreshes every 5 s and shows the query latency.
+
+Lightning Tables are available on AWS. With `cloud` other than AWS, or `lightning_tables = false`,
+the agent runs without the context tools.
+
+## 8b. Real public SIRUP tenders
+
+`tools/load_rup.py` reads **public RUP announcements** from SIRUP (`sirup.inaproc.id`) through the
+same JSON endpoint its public *Cari Paket Penyedia* page uses. That covers package name, budget
+ceiling (*pagu*), agency (*satuan kerja*, K/L/PD), procurement type, method and location.
+
+- **What's kept:** only competitively procured packages (Tender, Tender Cepat, Seleksi), mapped to BidSentinel's five categories by keyword. For example, *jalan/jembatan* goes to road maintenance and *alat kesehatan/obat* to medical supplies.
+- **Why it's public:** RUP is public information; LKPP Decision 129/2025 requires it to be announced on SIRUP.
+- **What isn't used:** no login, no API key, no production database. The extract lands in `data/`, which is git-ignored.
+
+```bash
+python tools/load_rup.py --year 2026 --per-category 40
+```
+
+With `RUP_DATA=data/rup_public_2026.json` (Terraform: `rup_data_path`), the generator opens tenders
+from those packages: the real title with its RUP id, the agency and the budget ceiling in IDR.
+
+SIRUP holds plans, not bids, so **bids, vendors and the bid-rigging ring stay synthetic**. With
+`BIDSENTINEL_LOCALE=id` (Terraform: `data_locale`) they become fictional Indonesian companies (PT/CV)
+and people, consistently across the generator and the MCP registry.
+
+Example tender from a live run: *PEMBANGUNAN JALAN LINTAS TENGAH PULAU LAUT (SISI SELATAN) – 2
+(RUP 67932439)*, Kementerian Pekerjaan Umum, budget ceiling Rp 154,408,261,000.
+
 ## 9. Dashboard
 
 `python dashboard/app.py` serves http://127.0.0.1:8080.
 
 - **KPIs:** bids in the last 5 minutes, open tenders, risk signals, awards frozen, findings awaiting an auditor, auditor agreement.
 - **Case board:** a card per signal. It shows a spinner while the agent investigates, then the verdict badge, risk meter, headline, collapsible evidence, the tools used, and the auditor's ruling or the decision buttons.
+- **Vendor watchlist (Lightning Table):** live rows of `vendor_risk_state`, read through the Lightning Table SQL API every 5 s, with the query latency.
 - **Live bids:** bids at 97% of the estimate or more, and those in the final 15 s, are highlighted; low bids are amber.
 - **Inject cartel / Inject outlier:** these trigger scenarios through the generator's control port (`GENERATOR_CONTROL_PORT`).
 
@@ -314,6 +392,46 @@ server prints each tool call as it happens.
 
 All data is HTML-escaped before rendering. The server binds to `127.0.0.1` only.
 
+## 9a. Serverless on Vercel
+
+The MCP tool server and the dashboard run as **one Vercel Python function**
+(`api/index.py`, region `cle1` = Cleveland, next to Confluent's AWS `us-east-2`):
+
+| Path | Serves |
+|---|---|
+| `/mcp` | the agent's tools: stateless MCP over streamable HTTP (JSON responses), bearer-token protected |
+| `/` | the dashboard (read-only for anyone) |
+| `/api/state` | dashboard data: tails the Kafka topics on demand and reads the Lightning Table |
+| `/api/decision`, `/api/inject/{scenario}` | auditor decisions and scenario injection; require `X-Action-Token` |
+
+Why it matters:
+
+- **A stable endpoint.** The Confluent MCP connection points at the Vercel URL once. A laptop restart no longer breaks the agent, and there is no tunnel to rotate.
+- **Faster investigations.** Tools answer from the same region as Confluent instead of crossing to a laptop. The new `investigate_vendors` tool returns profiles, links, bid history and rulings for every vendor in one call, so the agent needs far fewer model turns.
+- **Serverless by design.** No background threads and no ASGI lifespan. The dashboard tails Kafka on each request, and the MCP server reads auditor rulings from the `auditor_decisions` Lightning Table.
+- **Remote control through Kafka.** The dashboard's Inject buttons publish to the `sim_commands` topic, and the generator, wherever it runs, consumes it.
+
+Deploy (after `terraform apply`, which writes `.env`):
+
+```bash
+vercel login
+```
+
+```bash
+python tools/deploy_vercel.py
+```
+
+The script passes only the runtime variables the function needs (`-e KEY=…`, never printed). Then point the
+agent at it, in `terraform/terraform.tfvars`:
+
+```
+mcp_endpoint = "https://<your-project>.vercel.app/mcp"
+```
+
+```bash
+make tf-apply
+```
+
 ## 10. Infrastructure as code (Terraform)
 
 ### 10.1 What `terraform apply` creates
@@ -324,9 +442,10 @@ All data is HTML-escaped before rendering. The server binds to `127.0.0.1` only.
 | Kafka | `confluent_kafka_cluster` (`basic` or `standard`, single zone) |
 | Flink | `confluent_flink_compute_pool` (`max_cfu` 10) |
 | Identities | 3 × `confluent_service_account`, 6 × `confluent_role_binding`, `time_sleep` for RBAC propagation |
-| Keys | Kafka, Schema Registry and Flink API keys (`confluent_api_key`) |
+| Keys | Kafka, Schema Registry and Flink API keys, plus a Global API key for Lightning Table queries (`confluent_api_key`) |
+| Streamhouse | `confluent_rtce_topic` serving `vendor_risk_state` as a Lightning Table |
 | Data | 3 × `confluent_kafka_topic`, 3 × `confluent_schema` (from `schemas/*.avsc`) |
-| Pipeline | 11 × `confluent_flink_statement` via `modules/flink_statement` (8 in stage 2) |
+| Pipeline | 17 × `confluent_flink_statement` via `modules/flink_statement` (4 in stage 1, 13 in stage 2) |
 | Secrets | `random_password` for the MCP bearer token |
 | Local | `local_sensitive_file` → `../.env` (mode 0600), so the Python apps are configured automatically |
 
@@ -366,6 +485,9 @@ are running. So the configuration has two stages, switched by `mcp_endpoint`:
 | `mcp_connection_name` | `bidsentinel-mcp` | hyphens allowed, no underscores |
 | `pipeline_running` | `true` | `false` stops the long-running jobs (`10`, `20`, `80`) |
 | `slack_webhook_url` | `""` | optional, written to `.env` |
+| `lightning_tables` | `true` | serve `vendor_risk_state` as a Lightning Table and give the agent the context tools (AWS only) |
+| `data_locale` | `en` | `id` = Indonesian-style synthetic vendors (use with SIRUP tenders) |
+| `rup_data_path` | `""` | e.g. `data/rup_public_2026.json` from `tools/load_rup.py` |
 | `dotenv_path` | `../.env` | `""` = don't write a `.env` |
 
 Outputs: `environment_id`, `kafka_cluster_id`, `kafka_bootstrap`, `schema_registry_url`,
@@ -384,6 +506,9 @@ Outputs: `environment_id`, `kafka_cluster_id`, `kafka_bootstrap`, `schema_regist
 | **`SECOND(4)` in the window interval** | `INTERVAL '120' SECOND` fails on Confluent Cloud: the value exceeds the default precision. |
 | **`time_sleep` after the role bindings** | Keys and topics created immediately after a role binding can fail with 403 while RBAC propagates. |
 | **`ignore_statement_drift` for the connection** | We found this during the real apply. Confluent stores `CREATE CONNECTION` rewritten (token masked, options reordered), so the text Terraform reads back never matches the config, and every apply tried to re-create the connection, failing with "already exists". The module now ignores statement-text drift for that one statement; endpoint changes still force a rebuild through `replace_trigger`. After the fix, a repeat `terraform plan` reports *No changes*. |
+| **Rule and agent changes rebuild what depends on them** | `rules_version` (a hash of `20`) re-runs `19` (drop `risk_signals`), then `20`, then restarts the agent job. `20` reads rounds from the latest offset. Without that, the rebuilt table replayed every historical signal, and the restarted agent re-investigated (and re-alerted on) old tenders, which we saw on the first rebuild. `agent_version` (a hash of `50`, `56`, `60`) re-runs `59` (drop agent), then `60`, then restarts the job. Both rebuilds ran on Confluent Cloud in the dependency order shown. |
+| **Lightning Table description ≤ 256 characters** | Confluent rejects longer `confluent_rtce_topic` descriptions (found on the real apply). A Terraform `check` block now enforces it. |
+| **Global API key owned by a service account** | Lightning Tables authenticate with a Global API key. Owned by `app`, its effective access is that account's roles: read the cluster and Schema Registry. |
 | **`IF NOT EXISTS` on DDL** (including the connection) | Re-applies are idempotent and can never fail on an existing object. To change a prompt or rule, see 10.7. |
 
 ### 10.6 Operations
@@ -408,8 +533,7 @@ Deletes the whole environment, including the Flink-created tables.
 
 ### 10.7 Known limitations of the Terraform design
 
-- **Changing the SQL of a CTAS statement** (`10`, `20`) re-creates it, and the table already exists, so the new CTAS fails. Drop the table first (`DROP TABLE risk_signals;`) or rename it.
-- **Changing the agent prompt** doesn't update an existing agent (`IF NOT EXISTS`). Run `DROP AGENT bid_investigator;`, then `terraform apply -replace='module.agent[0].confluent_flink_statement.this'`.
+- **Changing `10_tender_round_stats.sql`** still needs a manual `DROP TABLE tender_round_stats;` before the apply. `20` and the agent rebuild automatically.
 - **State holds secrets** (API keys, the MCP token). Use a remote backend with encryption for anything beyond a hackathon.
 
 ## 11. Quick start with Terraform
@@ -426,6 +550,12 @@ Deletes the whole environment, including the Flink-created tables.
 
    ```bash
    make install
+   ```
+
+   Optional, real tenders: fetch public SIRUP packages, then set `data_locale = "id"` and `rup_data_path = "data/rup_public_2026.json"` in `terraform.tfvars`.
+
+   ```bash
+   python tools/load_rup.py
    ```
 
 3. **Stage 1: infrastructure, rules, model and `.env`** (about 5 minutes):
@@ -537,7 +667,7 @@ minutes after the bids closed, before the award."
 make test
 ```
 
-This runs 22 tests, offline, in under a second:
+This runs 26 tests, offline, in under a second:
 
 | File | Covers |
 |---|---|
@@ -568,6 +698,10 @@ All Python processes read `.env` from the repository root. Terraform writes it; 
 | `FLINK_PRINCIPAL` | `tools/flink.py` | service account statements run as |
 | `ORG_ID`, `ENV_ID`, `COMPUTE_POOL`, `FLINK_CATALOG`, `FLINK_DATABASE` | `tools/flink.py` | where statements run |
 | `ROUND_SECONDS`, `LLM_MODEL` | `tools/flink.py` | template variables |
+| `CONTEXT_MCP_ENDPOINT`, `CONTEXT_CONNECTION`, `CONTEXT_API_KEY`, `CONTEXT_API_SECRET` | `tools/flink.py`, dashboard | Real-Time Context Engine endpoint and Global API key |
+| `LIGHTNING_SQL_ENDPOINT`, `KAFKA_CLUSTER_ID` | dashboard | Lightning Table SQL API |
+| `BIDSENTINEL_LOCALE` | generator, MCP server | `en` or `id` synthetic vendor world (must match) |
+| `RUP_DATA` | generator | public SIRUP packages to use as tenders |
 | `GENERATOR_CONTROL_PORT`, `DASHBOARD_PORT` | generator, dashboard | local ports (8090, 8080) |
 
 ## 16. Security
@@ -600,6 +734,7 @@ Pause the pipeline between demos, and run `make tf-destroy` when the hackathon i
 | `risk_signals` stays empty after a scenario | The window closes only when a later bid arrives: keep the generator running. Check the topics have 1 partition and `round_seconds` matches `--round-seconds`. |
 | `Failed to initialize MCP client … 401` | The connection's token doesn't match `MCP_API_KEY`. Recreate it (`make rotate-mcp` / re-apply). |
 | `… 404/502` or timeouts from the MCP client | The tunnel URL changed or is down. Restart `make tunnel`, then rotate the endpoint. |
+| Agent job `bidsentinel-80-cases` is **FAILED** (`Failed to initialize MCP client … 502`) | The MCP server or tunnel was down while the agent was calling a tool, and one failed run stops the whole job. Fix the server or tunnel, then `make tf-apply` (or `tf-resume`): Terraform resumes the job from its checkpoint, so pending signals are still investigated. During a demo, don't restart `mcp_server.py` while a case is being investigated. |
 | `cloudflared … status 429` | Cloudflare's free quick tunnels are rate-limited; retry after a few seconds. |
 | Terraform 403 right after the role bindings | RBAC still propagating: run `terraform apply` again. |
 | CTAS fails with "table already exists" | See 10.7. |
@@ -613,16 +748,20 @@ Pause the pipeline between demos, and run `make tf-destroy` when the hackathon i
 - the generator, dashboard and MCP server working with the Terraform-generated keys and `.env`;
 - the full loop (detect → investigate → act → learn) with the results in section 3;
 - `pipeline_running=false` then `true` then `false`: all three jobs went STOPPED → RUNNING → STOPPED;
+- changing `mcp_endpoint` through Terraform (new tunnel): drop + recreate of the connection and agent-job replacement, with tool calls arriving through the new tunnel;
+- the Lightning Table: created by Terraform, queried by the dashboard through the SQL API, and by the agent through the Real-Time Context Engine (`getMetadata`/`queryData` in its tool trail);
+- the rule rebuild (`19` → `20` → agent job) and the agent rebuild (`59` → `60` → agent job);
+- tenders from public SIRUP RUP packages (IDR) with Indonesian-style vendors;
 - a repeat `terraform plan` reports *No changes*;
 - token redaction, and connection drop/recreate under a live tool (checked by hand);
-- the `SECOND(4)` interval and the `latest-offset` hint.
+- the `SECOND(4)` interval and the `latest-offset` hint;
+- recovery of the agent job after an MCP outage: it FAILED during a server restart, and one `terraform apply` resumed it from its checkpoint.
 
 **Verified locally:**
-- 22 unit tests;
+- 26 unit tests;
 - CI on GitHub (tests, generator smoke run, `terraform fmt`/`validate`).
 
 **Not yet verified:**
-- changing `mcp_endpoint` through Terraform (the drop + recreate + agent-job replacement path; the drop/recreate itself was checked by hand);
 - the reflection agent and anomaly detection in `sql/stretch/`.
 
 **Limitations:**
@@ -631,7 +770,7 @@ Pause the pipeline between demos, and run `make tf-destroy` when the hackathon i
 - One partition caps input throughput, which is fine for a procurement portal and not for click streams.
 
 **Roadmap:**
-- Real-Time Context Engine for the registry;
+- serve the company registry as Lightning Tables too, replacing the self-hosted MCP lookups;
 - Tableflow to Iceberg for the case archive;
 - per-agency rule thresholds learned from auditor agreement;
 - an A2A hand-off to a remediation agent that drafts the clarification letter.
@@ -656,7 +795,8 @@ bidsentinel/
 │   ├── modules/flink_statement/   stop/resume, replace trigger, redacted-statement drift
 │   └── terraform.tfvars.example
 ├── tools/flink.py              Flink REST runner (pipeline, peek, rotate-mcp, …)
-├── tests/                      22 offline tests
+├── tools/load_rup.py           public SIRUP RUP packages → data/rup_public_<year>.json
+├── tests/                      26 offline tests
 ├── .github/workflows/ci.yml    tests + Terraform checks
 ├── Makefile                    make help
 ├── requirements.txt  requirements-dev.txt  .env.example

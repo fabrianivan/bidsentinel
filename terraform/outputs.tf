@@ -47,3 +47,17 @@ output "mcp_api_key" {
   value       = random_password.mcp_token.result
   sensitive   = true
 }
+
+output "dashboard_action_token" {
+  description = "Token the dashboard's POST endpoints expect in the X-Action-Token header (also written to .env)."
+  value       = random_password.dashboard_action_token.result
+  sensitive   = true
+}
+
+locals {
+  lightning_tables = concat(confluent_rtce_topic.vendor_risk_state[*].topic_name, confluent_rtce_topic.auditor_decisions[*].topic_name)
+}
+
+output "lightning_table" {
+  value = length(local.lightning_tables) > 0 ? "${join(", ", local.lightning_tables)} (query with SQL at ${local.lightning_sql_endpoint}, or over MCP at the Real-Time Context Engine)" : "not enabled"
+}
