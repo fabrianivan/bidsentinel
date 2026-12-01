@@ -25,3 +25,5 @@ __pycache__
 .pytest_cache
 *.pyc
 .DS_Store
+# Write-ups and screenshots are not needed by the function
+docs

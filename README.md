@@ -8,6 +8,8 @@
 - **Dashboard:** https://bidsentinel-zeta.vercel.app. Anyone can watch it and press **Simulate** to plant a cartel or an honest low bid in the next round. Recording auditor decisions needs an action token.
 - **Agent tools:** the Streaming Agent's MCP endpoint runs on Vercel at `/mcp`, next to Confluent in AWS us-east-2. It's protected with a bearer token.
 
+![The live BidSentinel dashboard: the four-step flow with live counts, the Try it live panel, the flagged tenders and the vendor risk memory Lightning Table](docs/screenshots/dashboard-overview.png)
+
 ---
 
 ## The problem
@@ -57,6 +59,31 @@ Runs on real public SIRUP tenders (the bidders are simulated):
 - After an auditor *confirmed* a cartel, the next cartel case rose from 0.97 to **0.99**.
 
 In both SIRUP cases above, the agent's tool trail shows it querying the **`vendor_risk_state` Lightning Table** before deciding.
+
+## Screenshots
+
+Captured from the live system on 1 December 2026. The tenders are real public SIRUP plans; the bidders, people and bids are simulated.
+
+**A cartel the agent froze.** The rules raised five red flags. The agent cited 12 pieces of evidence, all pointing to collusion, and recommended freezing the award. Each evidence item is marked red when it points to collusion and green when it points to an innocent explanation.
+
+<img src="docs/screenshots/case-freeze-evidence.png" alt="A FREEZE AWARD case card: red flags, the agent's finding, 12 evidence items and the auditor's Confirm and Dismiss buttons" width="640">
+
+**A cheap bid it didn't panic about.** A manufacturer bid 52% of the ceiling. The agent found the price consistent with the bidder's history and an earlier auditor dismissal, so it asked for a price breakdown instead of raising an alarm.
+
+<img src="docs/screenshots/case-clarify-evidence.png" alt="An ASK TO CLARIFY case card with a mix of suspicious and reassuring evidence" width="640">
+
+| Vendor risk memory, a live Lightning Table | On a phone |
+|---|---|
+| <img src="docs/screenshots/vendor-risk-memory.png" alt="The vendor_risk_state Lightning Table on the dashboard, queried in 37 ms" width="420"> | <img src="docs/screenshots/dashboard-phone.png" alt="The dashboard on a phone" width="280"> |
+
+### On Confluent Cloud
+
+| | |
+|---|---|
+| ![Flink statements](docs/screenshots/confluent/01-flink-statements.jpg)<br>**Flink statements** of the pipeline, all created by Terraform | ![The Streaming Agent](docs/screenshots/confluent/02-streaming-agent.jpg)<br>**`CREATE AGENT bid_investigator`**: model, prompt and MCP tools |
+| ![The agent job](docs/screenshots/confluent/03-agent-job.jpg)<br>**The agent job**: `AI_RUN_AGENT` on every risk signal | ![Lightning Tables](docs/screenshots/confluent/04-lightning-tables.jpg)<br>**Lightning Tables** `vendor_risk_state` and `auditor_decisions` |
+| ![Querying the Lightning Table](docs/screenshots/confluent/05-lightning-query.jpg)<br>**Querying `vendor_risk_state`**, one row per vendor | ![Topics](docs/screenshots/confluent/06-topics.jpg)<br>**Topics** in the `bidsentinel-kafka` cluster |
+| ![Stream lineage from the simulator](docs/screenshots/confluent/07-lineage-producer.jpg)<br>**Stream lineage**: simulator → topics → Flink | ![Stream lineage into the rules](docs/screenshots/confluent/08-lineage-rules.jpg)<br>**Stream lineage**: bids and round stats feeding the red-flag rules |
 
 ## How it fits together
 
