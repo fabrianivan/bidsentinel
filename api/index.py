@@ -3,7 +3,8 @@
     /mcp   the agent's tools: stateless MCP over streamable HTTP, JSON responses (mcp_server.py)
     /      the dashboard and its /api/... endpoints (dashboard/app.py, create_app())
 
-vercel.json rewrites every path to this function; the app still sees the original path.
+vercel.json routes every path to this function before Vercel looks for a static file, so the
+uploaded source files are never served as they are; the app still sees the original path.
 Neither part needs an ASGI lifespan or a background thread.
 """
 

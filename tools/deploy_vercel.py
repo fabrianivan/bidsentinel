@@ -9,6 +9,9 @@ Runs `vercel deploy --prod --yes --regions cle1 -e KEY=VALUE ...` with only the 
 the function needs, read from .env (Terraform writes it), plus FEEDBACK_LOOP=off. Values never
 appear in this script's output, only variable names. Note that the values are visible in the
 local process list while the deploy runs, as for any `vercel deploy -e`.
+
+The URL is public, so the script refuses to deploy (exit 2) unless .env sets MCP_API_KEY and
+DASHBOARD_ACTION_TOKEN (`terraform apply` writes both); --allow-unauthenticated overrides that.
 """
 
 from __future__ import annotations
@@ -32,6 +35,10 @@ RUNTIME_VARS = (
     "DASHBOARD_ACTION_TOKEN", "SIM_COMMANDS_TOPIC",
 )
 FIXED_VARS = {"FEEDBACK_LOOP": "off"}  # no background Kafka consumer in a serverless function
+AUTH_VARS = {  # without them the public deployment is open to anyone who finds the URL
+    "MCP_API_KEY": "anyone could call the agent's tools",
+    "DASHBOARD_ACTION_TOKEN": "anyone could publish auditor decisions, which are kept forever and fed back to the agent",
+}
 MUST_IGNORE = (".env", ".env.*", "terraform", "*.tfstate*", "*.tfplan")  # lines of .vercelignore
 URL = re.compile(r"https://[^\s\"'<>\[\]]+")
 
@@ -113,6 +120,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--temporary", action="store_true", help="temporary deployment, no Vercel login needed")
     p.add_argument("--dry-run", action="store_true", help="print the masked command and exit")
     p.add_argument("--env-file", type=Path, default=ROOT / ".env", help="where the runtime values come from")
+    p.add_argument("--allow-unauthenticated", action="store_true",
+                   help="deploy even without MCP_API_KEY or DASHBOARD_ACTION_TOKEN (open tools and decisions)")
     args = p.parse_args(argv)
 
     if not args.env_file.exists():
@@ -123,10 +132,15 @@ def main(argv: list[str] | None = None) -> int:
     unset = [k for k in RUNTIME_VARS if k not in env]
     if unset:
         print(f"Not set, so not passed: {', '.join(unset)}")
-    if "MCP_API_KEY" not in env:
-        print("WARNING: no MCP_API_KEY, so anyone who knows the URL can call the agent's tools.")
-    if "DASHBOARD_ACTION_TOKEN" not in env:
-        print("WARNING: no DASHBOARD_ACTION_TOKEN, so anyone can post decisions and inject scenarios.")
+    open_doors = [k for k in AUTH_VARS if k not in env]
+    if open_doors and not args.allow_unauthenticated:
+        for key in open_doors:
+            print(f"Not deploying: no {key} in {args.env_file.name}, so {AUTH_VARS[key]}.", file=sys.stderr)
+        print("Run `terraform apply` (it writes both to .env), or pass --allow-unauthenticated to deploy anyway.",
+              file=sys.stderr)
+        return 2
+    for key in open_doors:
+        print(f"WARNING: no {key}, so {AUTH_VARS[key]} (--allow-unauthenticated).")
 
     vercel = shutil.which("vercel")
     cmd = build_command(env, temporary=args.temporary, vercel="vercel" if args.dry_run or not vercel else vercel)

@@ -64,8 +64,8 @@ resource "random_password" "mcp_token" {
   special = false
 }
 
-# Required in the X-Action-Token header by the dashboard's POST endpoints (auditor
-# decisions, scenario injection) once it runs on a public URL.
+# Required in the X-Action-Token header to record auditor decisions once the dashboard
+# runs on a public URL. The Simulate buttons stay open (throttled, capped by the generator).
 resource "random_password" "dashboard_action_token" {
   length  = 24
   special = false

@@ -56,6 +56,48 @@ def test_every_bid_lands_inside_its_tenders_round(sim):
             assert t["opens_at"] <= due * 1000 < t["closes_at"]
 
 
+def scenario_rounds(sim, vendor_id, max_pct=1.0):
+    """Rounds of the tenders `vendor_id` bid on (at most max_pct of the estimate), in order."""
+    rounds = {e[4]["tender_id"]: e[4]["round_id"] for e in sim.events if e[2] == "tenders"}
+    return sorted(rounds[b["tender_id"]] for b in scheduled_bids(sim)
+                  if b["vendor_id"] == vendor_id and b["amount"] <= max_pct * b["owner_estimate"])
+
+
+def test_repeat_scenarios_wait_for_the_next_free_round(sim, monkeypatch):
+    r0 = int(time.time() // 60) + 5
+    monkeypatch.setattr(sim, "target_round", lambda needed_s: r0)
+    for _ in range(4):
+        sim.inject_cartel()  # one per round: repeats take the next rounds, at most 3 rounds in all
+    sim.inject_outlier()  # the other kind still fits in the first round
+    assert scenario_rounds(sim, "V-903") == [r0, r0 + 1, r0 + 2]
+    assert scenario_rounds(sim, "V-012", max_pct=0.6) == [r0]
+    tenders = [e for e in sim.events if e[2] == "tenders" and e[4]["round_id"] == r0 + 2]
+    assert tenders and all(due >= sim.round_bounds(r0 + 2)[0] for due, *_ in tenders)  # published when it opens
+
+
+def test_open_simulations_are_capped_per_hour_but_the_operator_is_not(sim, monkeypatch):
+    monkeypatch.setattr(g, "SCENARIOS_PER_HOUR", 2)
+    r0 = int(time.time() // 60) + 5
+    monkeypatch.setattr(sim, "target_round", lambda needed_s: r0)
+    sim.inject_cartel()
+    sim.inject_outlier()
+    sim.inject_cartel()  # the third in the hour: dropped
+    assert scenario_rounds(sim, "V-903") == [r0] and scenario_rounds(sim, "V-012", max_pct=0.6) == [r0]
+    sim.inject_cartel(limited=False)  # keyboard, --inject or control port: no limits
+    assert scenario_rounds(sim, "V-903") == [r0, r0]
+
+
+def test_run_limits_commands_from_kafka_only(sim, monkeypatch):
+    calls = []
+    monkeypatch.setattr(sim, "inject_cartel", lambda limited=True: calls.append(("c", limited)))
+    monkeypatch.setattr(sim, "inject_outlier", lambda limited=True: calls.append(("o", limited)))
+    commands = queue.Queue()
+    for cmd in (("c", "kafka"), "o", ("o", "kafka"), "c", "q"):
+        commands.put(cmd)
+    sim.run(commands, duration=5)
+    assert calls == [("c", True), ("o", False), ("o", True), ("c", False)]
+
+
 def test_rup_packages_become_tenders_in_idr():
     rup = {"road_maintenance": [{"rup_id": 123, "title": "Peningkatan Jalan X", "agency": "Dinas PU – Kab. Y",
                                  "owner_estimate": 5_000_000_000.0, "currency": "IDR"}]}
@@ -208,7 +250,7 @@ def test_kafka_commands_reach_the_command_queue():
 
     assert consumer.subscribed == ["^sim_commands$"]  # a pattern: fine before the topic exists
     assert consumer.closed
-    assert [commands.get_nowait() for _ in range(commands.qsize())] == ["c", "o"]
+    assert [commands.get_nowait() for _ in range(commands.qsize())] == [("c", "kafka"), ("o", "kafka")]
     assert [m for m in logs if m.startswith(">>>")] == [">>> command from Kafka: cartel",
                                                         ">>> command from Kafka: outlier"]
     assert sum("broker transport failure" in m for m in logs) == 1  # repeated errors are logged once

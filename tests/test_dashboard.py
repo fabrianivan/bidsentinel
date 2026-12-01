@@ -23,6 +23,7 @@ def _clean_env(monkeypatch):
     """The developer's .env may set these (Terraform writes them); each test sets what it needs."""
     monkeypatch.delenv("DASHBOARD_ACTION_TOKEN", raising=False)
     monkeypatch.delenv("SIM_COMMANDS_TOPIC", raising=False)
+    monkeypatch.delenv("VERCEL", raising=False)  # KafkaTail checks end offsets on every sync on Vercel
 
 
 def test_parse_finding_handles_markdown_and_garbage():
@@ -77,6 +78,39 @@ def test_decision_endpoint_publishes_to_kafka():
     rec = FakePublisher.sent[-1]
     assert rec["decision"] == "CONFIRMED" and rec["vendor_ids"] == "V-901,V-902" and rec["agent_action"] == "FREEZE_AWARD"
     assert b.snapshot()["kpis"]["auditor_agreement"] == 100
+
+
+def test_decision_catches_up_with_kafka_on_an_instance_that_never_synced(monkeypatch):
+    """On Vercel a decision can land on an instance whose board is empty (it only served /mcp)."""
+    b, calls = dash.Board(), []
+
+    def sync():  # Kafka has the agent's finding; this instance has not read it yet
+        calls.append(1)
+        b.apply("risk_signals", {"tender_id": "T9", "flags": "SHARED_DIRECTOR", "vendor_ids": "V-901,V-902"}, 3)
+        b.apply("cases", {"tender_id": "T9", "flags": "SHARED_DIRECTOR", "vendor_ids": "V-901,V-902",
+                          "status": "SUCCESS", "response": '{"action": "FREEZE_AWARD", "risk_score": 0.98}'}, 4)
+
+    monkeypatch.setenv("DASHBOARD_ACTION_TOKEN", "s3cret")
+    client = TestClient(dash.build_app(b, publisher_factory=FakePublisher, sync=sync))
+    decision = {"tender_id": "T9", "decision": "CONFIRMED"}
+    assert client.post("/api/decision", json=decision).status_code == 401 and calls == []  # no token, no Kafka
+    r = client.post("/api/decision", json=decision, headers=TOKEN)
+    assert r.status_code == 201 and calls == [1]
+    rec = FakePublisher.sent[-1]
+    assert rec["tender_id"] == "T9" and rec["agent_action"] == "FREEZE_AWARD" and rec["vendor_ids"] == "V-901,V-902"
+    assert client.post("/api/decision", json=decision, headers=TOKEN).status_code == 201 and calls == [1]  # known now
+    r = client.post("/api/decision", json={"tender_id": "T404", "decision": "DISMISSED"}, headers=TOKEN)
+    assert r.status_code == 404 and calls == [1, 1]  # caught up again and still unknown: a real 404
+
+
+def test_decision_answers_even_when_the_catch_up_fails():
+    def boom():
+        raise RuntimeError("cluster on fire")
+
+    b = dash.Board()
+    r = TestClient(dash.build_app(b, publisher_factory=FakePublisher, sync=boom)).post(
+        "/api/decision", json={"tender_id": "T9", "decision": "CONFIRMED"})
+    assert r.status_code == 404 and "cluster on fire" in b.snapshot()["status"]["error"]
 
 
 def test_inject_needs_the_commands_topic():
@@ -161,18 +195,110 @@ def commands_app(producer, board=None, **hooks):
     return TestClient(dash.build_app(board or dash.Board(), commands=commands, **hooks))
 
 
-def test_actions_need_the_token_when_one_is_set(monkeypatch):
+def test_decisions_need_the_token_but_simulating_is_open(monkeypatch):
     monkeypatch.setenv("DASHBOARD_ACTION_TOKEN", "s3cret")
     producer = FakeProducer()
     client = commands_app(producer, board_with_finding(), publisher_factory=FakePublisher)
     sent_before = len(FakePublisher.sent)
-    for path in ("/api/inject/cartel", "/api/inject/meteor"):
-        r = client.post(path)
-        assert r.status_code == 401 and r.json() == {"error": "action token required"}
-    assert client.post("/api/inject/cartel", headers={"X-Action-Token": "wrong"}).status_code == 401
-    assert client.post("/api/decision", json={"tender_id": "T9", "decision": "CONFIRMED"}).status_code == 401
-    assert producer.produced == [] and len(FakePublisher.sent) == sent_before
+    decision = {"tender_id": "T9", "decision": "CONFIRMED"}
+    r = client.post("/api/decision", json=decision)
+    assert r.status_code == 401 and r.json() == {"error": "action token required"}
+    assert client.post("/api/decision", json=decision, headers={"X-Action-Token": "wrong"}).status_code == 401
+    assert len(FakePublisher.sent) == sent_before
+    assert client.post("/api/inject/meteor").status_code == 404
+    assert client.post("/api/inject/cartel").status_code == 202  # any viewer may simulate
+    assert [key for _, key, _ in producer.produced] == [b"cartel"]
     assert client.get("/").status_code == 200 and client.get("/api/state").status_code == 200  # reading stays public
+
+
+def test_simulating_is_throttled_per_scenario(monkeypatch):
+    producer = FakeProducer()
+    client = commands_app(producer)
+    assert client.post("/api/inject/cartel").status_code == 202
+    r = client.post("/api/inject/cartel")
+    assert r.status_code == 429 and "next bidding round" in r.json()["error"]
+    assert 1 <= int(r.headers["Retry-After"]) <= dash.INJECT_COOLDOWN_S
+    assert client.post("/api/inject/outlier").status_code == 202  # each scenario has its own limit
+    monkeypatch.setattr(dash, "INJECT_COOLDOWN_S", 0)
+    assert client.post("/api/inject/cartel").status_code == 202
+    assert [key for _, key, _ in producer.produced] == [b"cartel", b"outlier", b"cartel"]
+
+
+def test_a_click_while_the_first_is_still_being_sent_is_told_so():
+    started, go_on = threading.Event(), threading.Event()
+
+    class SlowProducer(FakeProducer):
+        def flush(self, timeout=None):
+            started.set()
+            go_on.wait(5)
+            return super().flush(timeout)
+
+    producer = SlowProducer()
+    client = commands_app(producer)
+    first: dict = {}
+    sender = threading.Thread(target=lambda: first.setdefault("r", client.post("/api/inject/cartel")))
+    sender.start()
+    assert started.wait(5)
+    r = client.post("/api/inject/cartel")
+    assert r.status_code == 429 and "being sent right now" in r.json()["error"] and r.headers["Retry-After"] == "2"
+    go_on.set()
+    sender.join(5)
+    assert first["r"].status_code == 202
+    r = client.post("/api/inject/cartel")
+    assert r.status_code == 429 and "already on its way" in r.json()["error"]
+    assert [key for _, key, _ in producer.produced] == [b"cartel"]
+
+
+def test_a_failed_send_does_not_hold_the_next_click_back():
+    class Refusing(FakeProducer):
+        def flush(self, timeout=None):
+            self._pending.clear()
+            return 1  # not delivered in time
+
+    producer = Refusing()
+    client = commands_app(producer)
+    assert client.post("/api/inject/outlier").status_code == 502
+    producer.__class__ = FakeProducer  # Kafka is back
+    assert client.post("/api/inject/outlier").status_code == 202
+
+
+def test_a_failed_topic_check_keeps_the_buttons_as_they_were():
+    clock = [0.0]
+    producer = FakeProducer()
+    commands = dash.ScenarioCommands(producer_factory=lambda: producer, clock=lambda: clock[0])
+    board = dash.Board()
+    client = TestClient(dash.build_app(board, commands=commands))
+    assert client.get("/api/state").json()["status"]["generator_control"] is True
+
+    calls = []
+
+    def unreachable(timeout=None):
+        calls.append(clock[0])
+        raise RuntimeError("metadata timed out")
+
+    producer.list_topics = unreachable
+    clock[0] += dash.COMMANDS_TTL_S  # the cached answer is due for a refresh
+    assert client.get("/api/state").json()["status"]["generator_control"] is True  # unknown is not "missing"
+    clock[0] += 1
+    client.get("/api/state")
+    assert len(calls) == 1  # no metadata request on every poll while Kafka is unreachable
+    clock[0] += dash.SYNC_RETRY_S
+    client.get("/api/state")
+    assert len(calls) == 2  # retried soon, not after the full 30 s
+
+
+def test_budget_comes_from_the_signal_and_old_signals_stop_counting_as_investigating():
+    b = dash.Board()
+    now = int(time.time() * 1000)
+    b.apply("risk_signals", {"tender_id": "T1", "flags": "LATE_BURST", "vendor_ids": "V-1",
+                             "owner_estimate": 5e9, "currency": "IDR", "title": "Jalan (RUP 123)"}, now)
+    b.apply("risk_signals", {"tender_id": "T0", "flags": "LATE_BURST", "vendor_ids": "V-1"},
+            now - dash.INVESTIGATION_STALE_MS - 1)  # no case ever came for this one
+    s = b.snapshot()
+    row = next(r for r in s["cases"] if r["tender_id"] == "T1")  # no tender record on this board
+    assert row["budget"] == 5e9 and row["currency"] == "IDR"
+    assert row["source_url"].endswith("idPaket=123")
+    assert s["kpis"]["investigating"] == 1 and s["kpis"]["signals"] == 2
 
 
 def test_decision_with_the_token_is_published(monkeypatch):
@@ -182,6 +308,16 @@ def test_decision_with_the_token_is_published(monkeypatch):
                     headers=TOKEN)
     assert r.status_code == 201
     assert FakePublisher.sent[-1]["decision"] == "DISMISSED" and FakePublisher.sent[-1]["note"] == "honest bid"
+
+
+def test_a_decision_on_a_finding_with_a_word_for_a_risk_score_is_recorded():
+    b = board_with_case()
+    b.apply("cases", {"tender_id": "T9", "flags": "SHARED_DIRECTOR", "vendor_ids": "V-901,V-902", "status": "SUCCESS",
+                      "response": '{"action": "CLARIFY", "risk_score": "high"}'}, 4)
+    client = TestClient(dash.build_app(b, publisher_factory=FakePublisher))
+    r = client.post("/api/decision", json={"tender_id": "T9", "decision": "CONFIRMED"})
+    assert r.status_code == 201 and FakePublisher.sent[-1]["agent_risk_score"] is None
+    assert [dash.score(v) for v in (0.9, "0.4", "high", None, float("nan"))] == [0.9, 0.4, None, None, None]
 
 
 def test_inject_publishes_a_scenario_command(monkeypatch):
@@ -236,6 +372,22 @@ def test_kafka_clients_never_create_topics(monkeypatch):
     assert conf["allow.auto.create.topics"] is False and conf["enable.auto.commit"] is False
     assert conf["enable.partition.eof"] is True and conf["group.id"].startswith("bidsentinel-dashboard-")
     assert dash.ScenarioCommands.producer_config()["allow.auto.create.topics"] is False
+
+
+def test_decision_publisher_never_creates_topics(monkeypatch):
+    for k, v in FAKE_KAFKA_ENV.items():
+        monkeypatch.setenv(k, v)
+    import confluent_kafka
+    from confluent_kafka.schema_registry import avro
+
+    configs, producer = [], FakeProducer(topics=("auditor_decisions",))
+    monkeypatch.setattr(confluent_kafka, "Producer", lambda conf: configs.append(conf) or producer)
+    monkeypatch.setattr(avro, "AvroSerializer", lambda *a, **k: lambda record, ctx: json.dumps(record).encode())
+    monkeypatch.setattr(dash.kc, "ensure_topic", lambda topic: pytest.fail(f"the dashboard created {topic}"))
+    publisher = dash.DecisionPublisher()  # Terraform owns auditor_decisions: no admin client, no topic check
+    assert configs[0]["allow.auto.create.topics"] is False
+    publisher.publish({"tender_id": "T9", "decision": "CONFIRMED"})
+    assert [(topic, key) for topic, key, _ in producer.produced] == [("auditor_decisions", b"T9")]
 
 
 # ------------------------------------------------------------------------ KafkaTail
@@ -430,12 +582,83 @@ def test_kafka_tail_stops_as_soon_as_it_is_caught_up():
     assert len(board.bid_times) == 10
 
 
+class LazyConsumer(FakeConsumer):
+    """Fetches only while the caller waits (poll with a timeout): a function instance that was
+    frozen between requests has prefetched nothing."""
+
+    def consume(self, num_messages=1, timeout=None):
+        self.calls.append(("consume",))
+        if timeout:
+            self._fetch()
+        return [self.queue.popleft() for _ in range(min(num_messages, len(self.queue)))]
+
+    def poll(self, timeout=None):
+        if timeout:
+            self._fetch()
+        if not self.queue:
+            time.sleep(timeout or 0)
+            return None
+        return self.queue.popleft()
+
+
+def test_kafka_tail_checks_end_offsets_only_where_instances_freeze(monkeypatch):
+    assert dash.KafkaTail(dash.Board()).check_ends is False  # a local process keeps prefetching
+    monkeypatch.setenv("VERCEL", "1")
+    assert dash.KafkaTail(dash.Board()).check_ends is True
+    consumer, clock = FakeConsumer(), Clock()
+    consumer.add("bids", [bid(1)])
+    _, tail = make_tail(consumer, clock, check_ends=False)
+    tail.sync()
+    clock.now += 2
+    tail.sync()
+    assert consumer.calls.count(("offsets_for_times",)) == 2  # the first load only: no round trip per sync
+
+
+def test_kafka_tail_waits_for_news_a_frozen_instance_did_not_prefetch():
+    consumer, clock = LazyConsumer(), Clock()
+    consumer.add("bids", [bid(1)])
+    consumer.add("cases", [])
+    board, tail = make_tail(consumer, clock, check_ends=True)
+    tail.sync()
+    assert len(board.bid_times) == 1 and consumer.calls.count(("offsets_for_times",)) == 2
+
+    clock.now += 2
+    started = time.monotonic()
+    tail.sync()  # nothing new: one ListOffsets request for every partition, then no waiting
+    assert time.monotonic() - started < 0.1 and consumer.calls.count(("offsets_for_times",)) == 3
+
+    consumer.add("bids", [bid(2), bid(3)])
+    clock.now += 2
+    tail.sync()  # the end of bids moved: wait for the fetch rather than trust the old EOF event
+    assert len(board.bid_times) == 3 and board.snapshot()["status"]["kafka"] == "live"
+
+
+def test_kafka_tail_polls_briefly_when_the_end_offsets_are_unknown():
+    consumer, clock = LazyConsumer(), Clock()
+    consumer.add("bids", [bid(1)])
+    board, tail = make_tail(consumer, clock, idle_s=0.05, check_ends=True)
+    tail.sync()
+
+    def refused(tps, timeout=None):
+        raise RuntimeError("ListOffsets refused")
+
+    consumer.offsets_for_times = refused
+    consumer.add("bids", [bid(2)])
+    clock.now += 2
+    tail.sync()  # cannot tell whether bids moved: poll for up to idle_s, which fetches the news
+    assert len(board.bid_times) == 2
+    clock.now += 2
+    started = time.monotonic()
+    tail.sync()  # still unknown and nothing new: one idle_s of silence, not the whole budget
+    assert time.monotonic() - started < 0.5 and board.snapshot()["status"]["kafka"] == "live"
+
+
 def test_kafka_tail_gives_up_on_a_silent_cluster_within_its_budget():
     consumer = FakeConsumer(eof=False)  # never reports an end: a slow or stuck fetch
     consumer.add("bids", [bid(1)])
-    board, tail = make_tail(consumer, budget_s=0.3, idle_s=0.05, min_interval_s=0)
+    board, tail = make_tail(consumer, budget_s=0.1, load_budget_s=0.3, idle_s=0.05, min_interval_s=0)
     started = time.monotonic()
-    tail.sync()  # new partition: waits for its tail until the budget runs out
+    tail.sync()  # new partition: waits for its tail until the load budget runs out
     assert 0.25 <= time.monotonic() - started < 1.0
     started = time.monotonic()
     tail.sync()  # afterwards only idle_s of silence

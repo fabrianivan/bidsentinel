@@ -2,14 +2,22 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "fluid": true,
-  "regions": ["cle1"],
+  "regions": [
+    "cle1"
+  ],
   "functions": {
     "api/index.py": {
       "maxDuration": 60,
       "excludeFiles": "{.env,.env.*,terraform/**,tests/**,data/**,sql/**,.github/**,**/__pycache__/**,**/*.tfstate*,**/*.tfplan}"
     }
   },
-  "rewrites": [
-    { "source": "/(.*)", "destination": "/api/index" }
-  ]
+  "routes": [
+    {
+      "src": "/(.*)",
+      "dest": "/api/index"
+    }
+  ],
+  "git": {
+    "deploymentEnabled": false
+  }
 }

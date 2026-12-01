@@ -18,10 +18,15 @@ and on the Lightning Table (at most every 5 s). The same app runs locally with u
 Environment (.env locally, project settings on Vercel; see .env.example):
     BOOTSTRAP_SERVERS, KAFKA_API_KEY, ...   Kafka and Schema Registry (kafka_config.py)
     LIGHTNING_SQL_ENDPOINT, CONTEXT_API_*   vendor watchlist (lightning.py), optional
-    SIM_COMMANDS_TOPIC      topic behind the Inject buttons (default sim_commands). Terraform
+    SIM_COMMANDS_TOPIC      topic behind the Simulate buttons (default sim_commands). Terraform
                             creates it, this app never does; bid_generator.py consumes it.
-    DASHBOARD_ACTION_TOKEN  if set, Confirm/Dismiss and Inject need it in the X-Action-Token
-                            header (the page asks once and remembers it). Reading stays public.
+                            Simulating is open to every viewer: one click per scenario per round
+                            here (INJECT_COOLDOWN_S), and the generator plants at most one scenario
+                            of each kind per round (a repeat waits for the next free round), with
+                            an hourly cap.
+    DASHBOARD_ACTION_TOKEN  if set, auditor Confirm/Dismiss needs it in the X-Action-Token
+                            header (the page has an Auditor token field and remembers its value).
+                            Reading stays public.
     DASHBOARD_PORT          local port (default 8080)
 """
 
@@ -55,9 +60,13 @@ DECISIONS = ("CONFIRMED", "DISMISSED")
 SCENARIOS = ("cartel", "outlier")
 SIM_COMMANDS_TOPIC = "sim_commands"  # default; env SIM_COMMANDS_TOPIC
 INDEX_HTML = Path(__file__).with_name("index.html")
+# Tenders built from public SIRUP packages end their title with "(RUP <id>)": link the public page.
+RUP_IN_TITLE = re.compile(r"\(RUP (\d+)\)\s*$")
+SIRUP_PACKAGE_URL = "https://sirup.inaproc.id/sirup/rup/detailPaketPenyedia2020?idPaket={}"
 PROCESS_ID = uuid.uuid4().hex[:12]  # one consumer group id per process (never joined, see KafkaTail)
 
 SYNC_BUDGET_S = 2.5       # longest a sync() may take
+SYNC_LOAD_BUDGET_S = 8.0  # ... while new partitions read their recent history (a cold instance)
 SYNC_IDLE_S = 0.2         # ... or stop after this long without news
 SYNC_MIN_INTERVAL_S = 1.0  # sync() is a no-op this soon after the previous one
 SYNC_RETRY_S = 5.0        # ... or this soon after one that failed (cluster unreachable)
@@ -66,6 +75,10 @@ METADATA_TIMEOUT_S = 5.0
 WATCHLIST_TTL_S = 5.0
 COMMANDS_TTL_S = 30.0     # how long "the commands topic exists" is believed
 SEND_TIMEOUT_S = 5.0      # flush timeout for a scenario command
+INJECT_COOLDOWN_S = 60.0  # one round, per scenario and process: anyone may click Simulate
+INJECT_PENDING_MAX_S = 20.0  # a click still "being sent" after this long is treated as gone
+SCENARIO_LABELS = {"cartel": "cartel", "outlier": "cheap but honest bid"}  # as the buttons say
+INVESTIGATION_STALE_MS = 10 * 60_000  # a signal without a case after this is no longer "investigating"
 STATE_WAIT_S = 3.0        # /api/state answers after this even if a refresh is still running
 KAFKA_MISSING = "Kafka settings missing: run `terraform apply` (writes .env) or fill in .env from .env.example"
 
@@ -95,6 +108,15 @@ def parse_finding(response: str | None) -> dict:
     return out
 
 
+def score(value) -> float | None:
+    """The agent's risk_score as a finite float, else None: models sometimes answer "high"."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
 def to_ms(value) -> int | None:
     if value is None:
         return None
@@ -119,10 +141,11 @@ class Board:
         self.bid_times: deque = deque(maxlen=20000)
         self.tenders: OrderedDict[str, dict] = OrderedDict()
         self.bidders: OrderedDict[str, list[str]] = OrderedDict()  # tender_id -> vendor_ids seen bidding
+        self.vendor_names: dict[str, str] = {}  # vendor_id -> name, from the bids seen
         self.signals: dict[str, dict] = {}
         self.cases: dict[str, dict] = {}
         self.decisions: dict[str, dict] = {}
-        # generator_control: the scenario commands topic exists, so the Inject buttons work
+        # generator_control: the scenario commands topic exists, so the Simulate buttons work
         self.status = {"kafka": "connecting", "error": None, "kafka_ms": None, "generator_control": False,
                        "lightning": "off", "lightning_ms": None}
         self.watchlist: list[dict] = []
@@ -140,7 +163,7 @@ class Board:
                 self.tenders[v["tender_id"]] = {
                     "tender_id": v["tender_id"], "title": v.get("title"), "agency": v.get("agency"),
                     "category": v.get("category"), "owner_estimate": v.get("owner_estimate"),
-                    "closes_at": to_ms(v.get("closes_at")),
+                    "currency": v.get("currency"), "closes_at": to_ms(v.get("closes_at")),
                 }
                 while len(self.tenders) > 500:
                     self.tenders.popitem(last=False)
@@ -154,6 +177,8 @@ class Board:
                     "seconds_before_close": v.get("seconds_before_close"),
                 })
                 self.bid_times.append(at)
+                if v.get("vendor_name") and len(self.vendor_names) < 5000:
+                    self.vendor_names[v["vendor_id"]] = v["vendor_name"]
                 seen = self.bidders.setdefault(v["tender_id"], [])
                 if v["vendor_id"] not in seen:
                     seen.append(v["vendor_id"])
@@ -165,6 +190,7 @@ class Board:
                     "category": v.get("category"), "flags": split_ids(v.get("flags")),
                     "min_pct": v.get("min_pct"), "max_pct": v.get("max_pct"),
                     "vendor_ids": split_ids(v.get("vendor_ids")), "n_vendors": v.get("n_vendors"),
+                    "budget": v.get("owner_estimate"), "currency": v.get("currency"),
                 }
             elif topic == "cases":
                 finding = parse_finding(v.get("response"))
@@ -189,13 +215,21 @@ class Board:
             for tid in set(self.signals) | set(self.cases):
                 sig, case = self.signals.get(tid, {}), self.cases.get(tid)
                 tender = self.tenders.get(tid, {})
+                title = sig.get("title") or tender.get("title")
+                rup = RUP_IN_TITLE.search(title or "")
+                vendor_ids = self._vendors(tid)
                 rows.append({
                     "tender_id": tid,
-                    "title": sig.get("title") or tender.get("title"),
+                    "title": title,
                     "agency": sig.get("agency") or tender.get("agency"),
                     "category": sig.get("category") or tender.get("category"),
+                    # the signal carries both; older tender records may have left the board
+                    "budget": sig.get("budget") or tender.get("owner_estimate"),
+                    "currency": sig.get("currency") or tender.get("currency"),
+                    "source_url": SIRUP_PACKAGE_URL.format(rup.group(1)) if rup else None,
                     "flags": sig.get("flags") or (case or {}).get("flags", []),
-                    "vendor_ids": self._vendors(tid),
+                    "vendor_ids": vendor_ids,
+                    "vendors": [{"id": v, "name": self.vendor_names.get(v)} for v in vendor_ids],
                     "min_pct": sig.get("min_pct"), "max_pct": sig.get("max_pct"),
                     "at": max(sig.get("at") or 0, (case or {}).get("at") or 0),
                     "stage": "decided" if tid in self.decisions else ("investigated" if case else "investigating"),
@@ -211,6 +245,10 @@ class Board:
                     "bids_5m": sum(1 for t in self.bid_times if now - t <= 5 * 60_000),
                     "open_tenders": sum(1 for t in self.tenders.values() if (t.get("closes_at") or 0) > now),
                     "signals": len(self.signals),
+                    "investigating": sum(1 for t, s in self.signals.items() if t not in self.cases
+                                         and now - (s.get("at") or 0) < INVESTIGATION_STALE_MS),
+                    "investigated": len(self.cases),
+                    "decided": len(decided),
                     "frozen": actions.count("FREEZE_AWARD"),
                     "clarify": actions.count("CLARIFY"),
                     "proceed": actions.count("PROCEED"),
@@ -265,9 +303,15 @@ class KafkaTail:
       instance shows recent history without replaying whole topics.
     - Topics are listed at most every RELIST_S, which picks up topics created later (Flink
       creates risk_signals and cases). Topics are never created.
+    - Where the process may be frozen between requests (check_ends, default: on Vercel), it
+      prefetches nothing meanwhile, so every later sync reads the end offsets of the partitions
+      it believes are caught up (one batched ListOffsets request, a few ms next to the cluster)
+      and waits for each partition whose end moved since its last end-of-partition event. A
+      long-running local process keeps prefetching and skips that round trip.
     - sync() returns once every partition is at its end (partition EOF events), after
-      SYNC_IDLE_S without news, or after SYNC_BUDGET_S; it is a no-op within
-      SYNC_MIN_INTERVAL_S of the previous sync (SYNC_RETRY_S after a failed one).
+      SYNC_IDLE_S without news, or after SYNC_BUDGET_S (SYNC_LOAD_BUDGET_S while new partitions
+      read their history, so that a decision on a cold instance finds its case); it is a no-op
+      within SYNC_MIN_INTERVAL_S of the previous sync (SYNC_RETRY_S after a failed one).
     """
 
     BATCH = 500
@@ -275,8 +319,12 @@ class KafkaTail:
     def __init__(self, board: Board, consumer_factory=None, deserializer=None, clock=time.monotonic,
                  budget_s: float = SYNC_BUDGET_S, idle_s: float = SYNC_IDLE_S,
                  min_interval_s: float = SYNC_MIN_INTERVAL_S, relist_s: float = RELIST_S,
-                 retry_s: float = SYNC_RETRY_S) -> None:
+                 retry_s: float = SYNC_RETRY_S, check_ends: bool | None = None,
+                 load_budget_s: float = SYNC_LOAD_BUDGET_S) -> None:
         self.board = board
+        self.load_budget_s = load_budget_s
+        # Vercel sets VERCEL=1: a function instance may be frozen between requests.
+        self.check_ends = bool(os.environ.get("VERCEL")) if check_ends is None else check_ends
         self._consumer_factory = consumer_factory
         self._deserialize = deserializer  # (topic, raw bytes) -> dict | None
         self._clock = clock
@@ -286,6 +334,7 @@ class KafkaTail:
         self._consumer = None
         self._assigned: set[tuple[str, int]] = set()
         self._eof: set[tuple[str, int]] = set()  # partitions with nothing more to read right now
+        self._ends: dict[tuple[str, int], int] = {}  # partition -> offset of its last EOF event
         self._listed_at: float | None = None
         self._synced_at: float | None = None
         self._failed = False
@@ -343,9 +392,12 @@ class KafkaTail:
                 if self._consumer is None:
                     self._open()
                 fresh = self._assign_new_partitions(started)
+                behind = set() if fresh or not self.check_ends else self._partitions_behind()
                 now = self._clock()
-                # New partitions (first load) get a full budget after the metadata round trips.
-                self._drain(now + self.budget_s if fresh else max(started + self.budget_s, now + self.idle_s), fresh)
+                # New partitions (first load) get the load budget after the metadata round trips;
+                # /api/state still answers after STATE_WAIT_S and shows the rest on a later poll.
+                self._drain(now + self.load_budget_s if fresh else max(started + self.budget_s, now + self.idle_s),
+                            fresh | (behind or set()), linger=behind is None)
             except Exception as e:  # cluster unreachable, bad credentials, ...
                 self._report(kafka="error", error=f"Kafka: {e}"[:200])
             else:
@@ -415,7 +467,30 @@ class KafkaTail:
             starts[(topic, partition)] = max(low, high - TAIL[topic])
         return starts
 
-    def _drain(self, deadline: float, fresh: set[tuple[str, int]]) -> None:
+    def _partitions_behind(self) -> set[tuple[str, int]] | None:
+        """Partitions that were at their end and whose end has moved since: news that the
+        prefetch has not brought yet (a frozen function instance fetches nothing between
+        requests). One batched ListOffsets request (OFFSET_END, the high watermark), like
+        _start_offsets. None when the end offsets could not be read."""
+        from confluent_kafka import OFFSET_END, TopicPartition
+
+        parts = sorted(part for part in self._eof & self._assigned if part in self._ends)
+        if not parts:
+            return set()
+        try:
+            found = self._consumer.offsets_for_times([TopicPartition(t, p, OFFSET_END) for t, p in parts],
+                                                     timeout=min(METADATA_TIMEOUT_S, self.budget_s))
+        except Exception:
+            return None
+        behind = {(tp.topic, tp.partition) for tp in found
+                  if tp.error is None and tp.offset > self._ends.get((tp.topic, tp.partition), tp.offset)}
+        self._eof -= behind  # not at their end any more: _drain waits for their next EOF event
+        return behind
+
+    def _drain(self, deadline: float, waiting: set[tuple[str, int]], linger: bool = False) -> None:
+        """Apply what has been fetched. Keeps waiting, up to the deadline, for the partitions in
+        `waiting` (new ones reading their tail, known ones whose end moved) to reach their end.
+        linger: the end offsets are unknown, so poll for up to idle_s before calling it caught up."""
         consumer = self._consumer
         while True:
             batch = consumer.consume(num_messages=self.BATCH, timeout=0)  # what is already fetched
@@ -424,15 +499,16 @@ class KafkaTail:
                 if self._clock() >= deadline:
                     return
                 continue
-            loading = fresh - self._eof  # newly assigned partitions still reading their tail
-            if not loading and self._assigned <= self._eof:
+            loading = waiting - self._eof  # partitions still on their way to their end
+            if not loading and self._assigned <= self._eof and not linger:
                 return  # every partition is at its end: caught up
             remaining = deadline - self._clock()
             if remaining <= 0:
                 return
-            # Wait for the next record or event. While new partitions load (connect, first
-            # fetch), keep waiting up to the deadline; otherwise stop after idle_s of silence.
+            # Wait for the next record or event. While partitions load (connect, fetch), keep
+            # waiting up to the deadline; otherwise stop after idle_s of silence.
             msg = consumer.poll(min(remaining, self.idle_s))
+            linger = False
             if msg is not None:
                 self._handle([msg])
             elif not loading:
@@ -447,6 +523,8 @@ class KafkaTail:
             if err is not None:
                 if err.code() != KafkaError._PARTITION_EOF:
                     self._errors.append(f"{msg.topic() or 'Kafka'}: {err.str()}")
+                elif isinstance(msg.offset(), int) and msg.offset() >= 0:
+                    self._ends[part] = msg.offset()  # the high watermark the fetch reached
                 if part in self._assigned:
                     self._eof.add(part)  # at its end, or failing: nothing to wait for there now
                 continue
@@ -470,6 +548,7 @@ class KafkaTail:
                 consumer, self._consumer = self._consumer, None
                 self._assigned.clear()
                 self._eof.clear()
+                self._ends.clear()
                 self._listed_at = None
                 consumer.close()
         except Exception:
@@ -533,9 +612,11 @@ class DecisionPublisher:
         from confluent_kafka import Producer
         from confluent_kafka.schema_registry.avro import AvroSerializer
 
-        kc.ensure_topic("auditor_decisions")
+        # Terraform owns the auditor_decisions topic (kafka.tf); this app never creates topics, and
+        # skipping the admin round trip keeps the auditor's first click fast on a fresh instance.
         self.producer = Producer({**kc.kafka_conf(), "client.id": "bidsentinel-dashboard", "linger.ms": 0,
-                                  "message.timeout.ms": 9000, "log.connection.close": False})
+                                  "allow.auto.create.topics": False, "message.timeout.ms": 9000,
+                                  "log.connection.close": False})
         self.ser = AvroSerializer(kc.schema_registry(), kc.load_schema("auditor_decision.avsc"))
 
     def publish(self, record: dict) -> None:
@@ -557,7 +638,7 @@ def scenario_command(scenario: str) -> dict:
 
 
 class ScenarioCommands:
-    """Sends Inject commands to bid_generator.py through the sim_commands topic: key = scenario
+    """Sends Simulate commands to bid_generator.py through the sim_commands topic: key = scenario
     name, value = plain UTF-8 JSON (no Schema Registry). Terraform creates the topic; this class
     only checks that it exists, and its producer may not auto-create topics either."""
 
@@ -568,7 +649,7 @@ class ScenarioCommands:
         self._producer = None
         self._lock = threading.Lock()
         self._exists: bool | None = None
-        self._checked_at = 0.0
+        self._checked_at = -math.inf
 
     @staticmethod
     def producer_config() -> dict:
@@ -587,14 +668,18 @@ class ScenarioCommands:
         return self._producer
 
     def topic_exists(self, max_age: float = COMMANDS_TTL_S) -> bool:
-        """Whether the commands topic exists, from cluster metadata at most max_age seconds old."""
+        """Whether the commands topic exists, from cluster metadata at most max_age seconds old.
+        A failed check raises and is retried SYNC_RETRY_S later; it does not count as "missing"."""
         with self._lock:
             now = self._clock()
-            if self._exists is None or now - self._checked_at >= max_age:
-                self._exists, self._checked_at = False, now  # a failed check counts as "missing" until retried
-                topic = self._client().list_topics(timeout=METADATA_TIMEOUT_S).topics.get(self.topic)
-                self._exists = topic is not None and topic.error is None
-            return self._exists
+            if now - self._checked_at >= max_age:
+                try:
+                    topic = self._client().list_topics(timeout=METADATA_TIMEOUT_S).topics.get(self.topic)
+                except Exception:
+                    self._checked_at = now - max(0.0, COMMANDS_TTL_S - SYNC_RETRY_S)
+                    raise
+                self._exists, self._checked_at = topic is not None and topic.error is None, now
+            return bool(self._exists)
 
     def send(self, scenario: str) -> dict:
         command = scenario_command(scenario)
@@ -623,7 +708,7 @@ def _finite(v):
     return v
 
 
-def _json(data, status_code: int = 200):
+def _json(data, status_code: int = 200, headers: dict | None = None):
     from starlette.responses import Response
 
     try:
@@ -631,11 +716,12 @@ def _json(data, status_code: int = 200):
     except ValueError:  # NaN or Infinity somewhere: not valid JSON for the browser
         body = json.dumps(_finite(data), default=str, ensure_ascii=False, separators=(",", ":"))
     return Response(body, status_code=status_code, media_type="application/json",
-                    headers={"Cache-Control": "no-store"})
+                    headers={"Cache-Control": "no-store", **(headers or {})})
 
 
 def action_allowed(headers) -> bool:
-    """POST endpoints need X-Action-Token when DASHBOARD_ACTION_TOKEN is set; reading stays public."""
+    """Auditor decisions need X-Action-Token when DASHBOARD_ACTION_TOKEN is set. Reading and the
+    Simulate buttons stay public."""
     expected = os.environ.get("DASHBOARD_ACTION_TOKEN") or ""
     if not expected:
         return True
@@ -657,8 +743,8 @@ async def _refresh(board: Board, sync, watchlist, commands) -> None:
     def control() -> None:
         try:
             exists = bool(commands.topic_exists())
-        except Exception:
-            exists = False
+        except Exception:  # unknown for now (Kafka slow or unreachable): keep the last answer
+            return
         board.set_status(generator_control=exists)
 
     jobs = [guarded("sync", sync)] if sync else []
@@ -680,7 +766,7 @@ def build_app(board: Board, publisher_factory=DecisionPublisher, sync=None, comm
 
     sync()              catches the board up before /api/state answers (KafkaTail.sync)
     watchlist()         refreshes the vendor watchlist (LightningWatchlist.refresh)
-    commands            ScenarioCommands (or a fake); None means the Inject buttons are unavailable
+    commands            ScenarioCommands (or a fake); None means the Simulate buttons are unavailable
     publisher_factory() returns an object with publish(record) for auditor decisions
     """
     from starlette.applications import Starlette
@@ -690,6 +776,8 @@ def build_app(board: Board, publisher_factory=DecisionPublisher, sync=None, comm
 
     publisher: list = []
     publisher_lock = threading.Lock()
+    inject_lock = threading.Lock()
+    last_inject: dict[str, float] = {}  # scenario -> time.monotonic() of the last accepted click
 
     def publish(record: dict) -> None:
         with publisher_lock:
@@ -717,6 +805,15 @@ def build_app(board: Board, publisher_factory=DecisionPublisher, sync=None, comm
         if decision not in DECISIONS:
             return _json({"error": f"decision must be one of {DECISIONS}"}, 400)
         case = board.case_for(tender_id)
+        if case is None and sync is not None and tender_id:
+            # Only /api/state fills the board, and on Vercel this request may land on an instance
+            # that never served it (one that only answered /mcp, a pre-warmed or scaled-out one).
+            # Catch up with Kafka before saying the finding does not exist.
+            try:
+                await asyncio.to_thread(sync)
+            except Exception as e:  # report like /api/state does; the 404 below still answers
+                board.set_status(error=f"sync: {e}"[:200])
+            case = board.case_for(tender_id)
         if case is None:
             return _json({"error": f"no agent finding for {tender_id!r} yet"}, 404)
         record = {
@@ -724,7 +821,7 @@ def build_app(board: Board, publisher_factory=DecisionPublisher, sync=None, comm
             "tender_id": tender_id,
             "decision": decision,
             "agent_action": case.get("action") or "UNKNOWN",
-            "agent_risk_score": float(case["risk_score"]) if case.get("risk_score") is not None else None,
+            "agent_risk_score": score(case.get("risk_score")),
             "flags": ",".join(case.get("flags") or []),
             "vendor_ids": ",".join(case.get("vendor_ids") or []),
             "auditor": str(body.get("auditor") or "auditor@demo")[:80],
@@ -739,27 +836,58 @@ def build_app(board: Board, publisher_factory=DecisionPublisher, sync=None, comm
         return _json({"published": record}, 201)
 
     async def inject(request: Request):
-        if not action_allowed(request.headers):
-            return _json({"error": "action token required"}, 401)
+        # Open to every viewer, no token: it only adds simulated bids to an upcoming round. One
+        # click per scenario per round here; the generator also plants at most one scenario of
+        # each kind per round (a repeat waits for the next free round) and caps them per hour,
+        # since each one costs an agent run.
         scenario = request.path_params["scenario"]
         if scenario not in SCENARIOS:
             return _json({"error": f"unknown scenario; use {' or '.join(SCENARIOS)}"}, 404)
         if commands is None:
             return _json({"error": "scenario commands need Kafka: configure it, then run terraform apply "
                                    f"(it creates the {SIM_COMMANDS_TOPIC} topic)"}, 503)
+        label = SCENARIO_LABELS.get(scenario, scenario)
+        with inject_lock:
+            now = time.monotonic()
+            at, sent_ok = last_inject.get(scenario, (-math.inf, True))
+            if not sent_ok and now - at < INJECT_PENDING_MAX_S:  # the first click is still on its way out
+                return _json({"error": f"A {label} request is being sent right now. Try again in a few seconds.",
+                              "retry_after": 2}, 429, headers={"Retry-After": "2"})
+            remaining = at + INJECT_COOLDOWN_S - now if sent_ok else 0
+            if remaining > 0:
+                wait = max(1, math.ceil(remaining))
+                return _json({"error": f"A {label} is already on its way to the next bidding round. "
+                                       f"You can add another in {wait} s.", "retry_after": wait},
+                             429, headers={"Retry-After": str(wait)})
+            last_inject[scenario] = (now, False)  # reserved now, so concurrent clicks cannot both pass
+
+        def release() -> None:  # the command did not go out: do not hold the next click back
+            with inject_lock:
+                if last_inject.get(scenario) == (now, False):
+                    del last_inject[scenario]
+
         try:  # a cached "missing" is re-checked at once: terraform apply may just have created it
             exists = await asyncio.to_thread(lambda: commands.topic_exists() or commands.topic_exists(max_age=0))
         except Exception as e:
+            release()
             return _json({"error": f"Kafka not reachable: {e}"}, 502)
         board.set_status(generator_control=exists)
         if not exists:
+            release()
             return _json({"error": f"topic {commands.topic!r} does not exist: run terraform apply "
                                    "(it creates the topic; this app never does)"}, 503)
         try:
             sent = await asyncio.to_thread(commands.send, scenario)
         except Exception as e:
+            release()
             return _json({"error": f"could not publish the command: {e}"}, 502)
-        return _json({"accepted": scenario, "topic": commands.topic, "command": sent}, 202)
+        with inject_lock:
+            if last_inject.get(scenario) == (now, False):
+                last_inject[scenario] = (now, True)
+        return _json({"accepted": scenario, "topic": commands.topic, "command": sent,
+                      "note": "The generator plants at most one scenario of each kind per round (a repeat waits "
+                              "for the next free round) and caps them per hour; past the cap it skips the request."},
+                     202)
 
     return Starlette(routes=[
         Route("/", index),

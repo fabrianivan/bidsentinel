@@ -8,8 +8,11 @@ and honest vendors bid on them. While it runs you can inject scenarios:
     o + Enter   outlier: one honest manufacturer bids ~52% of the estimate (should be cleared)
     q + Enter   quit
 
-The dashboard's Inject buttons trigger the same scenarios, through the sim_commands
-Kafka topic (works wherever the dashboard runs, e.g. on Vercel) or --control-port (local).
+The dashboard's Simulate buttons trigger the same scenarios through the sim_commands Kafka
+topic (works wherever the dashboard runs, e.g. on Vercel). Those buttons are open to anyone,
+so commands from Kafka are limited: one scenario of each kind per round (a repeat waits for
+the next free round, up to SCENARIO_QUEUE_ROUNDS ahead) and SCENARIOS_PER_HOUR in any hour.
+The keyboard, --inject and --control-port (localhost) are the operator's and are not limited.
 
 Keep it running during the demo: the steady normal traffic is what moves Flink's
 watermark forward so each round's window closes.
@@ -52,6 +55,11 @@ SCENARIO_CODES = {"cartel": "c", "outlier": "o"}  # scenario -> code on the comm
 SCENARIO_NAMES = {code: name for name, code in SCENARIO_CODES.items()}
 COMMAND_MAX_AGE_MS = 120_000  # older commands are ignored: a restarted generator replays no old clicks
 COMMAND_MAX_AHEAD_MS = 60_000  # clock-skew allowance for commands stamped in the future
+# The dashboard's Simulate buttons are open to every viewer and each scenario costs an agent run,
+# so the generator plants at most one scenario of each kind per round, and this many per hour.
+# A repeat click is not dropped: it takes the next free round, up to this many rounds ahead.
+SCENARIOS_PER_HOUR = 30
+SCENARIO_QUEUE_ROUNDS = 3
 
 SCHEMA_DIR = Path(__file__).with_name("schemas")
 TENDER_SCHEMA = json.loads((SCHEMA_DIR / "tender.avsc").read_text())
@@ -233,7 +241,7 @@ def consume_commands(consumer, topic: str, commands: queue.Queue, log, stop: thr
                 log(f"ignored command on {topic} (malformed, unknown scenario or stale): {(msg.value() or b'')[:80]!r}")
                 continue
             log(f">>> command from Kafka: {SCENARIO_NAMES[code]}")
-            commands.put(code)
+            commands.put((code, "kafka"))  # tagged: the open Simulate buttons, so limited
     except Exception as e:  # never take the generator down because of the command channel
         log(f"command consumer stopped: {e}")
     finally:
@@ -283,11 +291,35 @@ class Simulator:
         self.seq = itertools.count()
         self.scheduled_rounds: set[int] = set()
         self.tender_counter: dict[int, int] = {}
+        self.scenario_rounds: dict[str, set[int]] = {}  # scenario -> rounds it is planted in
+        self.scenario_times: list[float] = []           # when scenarios were planted, for the hourly cap
 
     # ---- helpers
     def log(self, msg: str) -> None:
         if not self.quiet:
             print(msg, file=sys.stderr, flush=True)
+
+    def plan_scenario(self, name: str, round_id: int) -> int | None:
+        """The round to plant a `name` scenario in: `round_id`, or the next round without one,
+        at most SCENARIO_QUEUE_ROUNDS - 1 ahead. None when those rounds all have one or when
+        SCENARIOS_PER_HOUR were planted in the last hour."""
+        now = time.time()
+        self.scenario_times = [t for t in self.scenario_times if now - t < 3600]
+        if len(self.scenario_times) >= SCENARIOS_PER_HOUR:
+            self.log(f">>> {name} ignored: {SCENARIOS_PER_HOUR} scenarios in the last hour is the cap")
+            return None
+        taken = {r for r in self.scenario_rounds.get(name, set()) if r >= round_id}
+        for r in range(round_id, round_id + SCENARIO_QUEUE_ROUNDS):
+            if r in taken:
+                continue
+            self.scenario_rounds[name] = taken | {r}
+            self.scenario_times.append(now)
+            if r != round_id:
+                closes = time.strftime("%H:%M:%S", time.localtime(self.round_bounds(r)[1]))
+                self.log(f">>> {name} queued for the round closing at {closes}: earlier rounds already have one")
+            return r
+        self.log(f">>> {name} ignored: the next {SCENARIO_QUEUE_ROUNDS} rounds already have one")
+        return None
 
     def push(self, due: float, topic: str, key: str, value: dict) -> None:
         heapq.heappush(self.events, (due, next(self.seq), topic, key, value))
@@ -362,10 +394,12 @@ class Simulator:
         return r if closes - now >= needed_s else r + 1
 
     # ---- scenario: bid-rigging ring
-    def inject_cartel(self) -> None:
+    def inject_cartel(self, limited: bool = True) -> None:
         r = self.target_round(needed_s=LATE_WINDOW_S + 8)
+        if limited and (r := self.plan_scenario("cartel", r)) is None:
+            return
         self.schedule_round(r)
-        tender = self.new_tender(r, "road_maintenance", publish_at=time.time())
+        tender = self.new_tender(r, "road_maintenance", publish_at=max(self.round_bounds(r)[0], time.time()))
         closes = tender["closes_at"] / 1000
         # The designated winner bids lowest; the "cover" bids sit just above it.
         for vendor, secs_left, pct in zip(RING, (12, 7, 3), (0.976, 0.986, 0.992)):
@@ -374,10 +408,12 @@ class Simulator:
                  f"bids land in the last {LATE_WINDOW_S} s before {time.strftime('%H:%M:%S', time.localtime(closes))}")
 
     # ---- scenario: abnormally low but legitimate bid
-    def inject_outlier(self) -> None:
+    def inject_outlier(self, limited: bool = True) -> None:
         r = self.target_round(needed_s=LATE_WINDOW_S + 20)
+        if limited and (r := self.plan_scenario("outlier", r)) is None:
+            return
         self.schedule_round(r)
-        tender = self.new_tender(r, "medical_supplies", publish_at=time.time())
+        tender = self.new_tender(r, "medical_supplies", publish_at=max(self.round_bounds(r)[0], time.time()))
         opens, closes = self.round_bounds(r)
         earliest = max(opens + 2, time.time() + 1)
         latest = closes - (LATE_WINDOW_S + 5)
@@ -403,12 +439,15 @@ class Simulator:
             try:
                 while True:
                     cmd = commands.get_nowait()
+                    # (code, "kafka") comes from the open Simulate buttons and is limited; a bare
+                    # code comes from the operator (keyboard, --inject, control port) and is not.
+                    cmd, limited = (cmd[0], True) if isinstance(cmd, tuple) else (cmd, False)
                     if cmd == "q":
                         return
                     if cmd == "c":
-                        self.inject_cartel()
+                        self.inject_cartel(limited=limited)
                     elif cmd == "o":
-                        self.inject_outlier()
+                        self.inject_outlier(limited=limited)
                     elif cmd:
                         self.log("commands: c = cartel, o = outlier, q = quit")
             except queue.Empty:

@@ -4,145 +4,315 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>BidSentinel</title>
+<meta name="description" content="An AI watchdog that catches bid-rigging in government tenders while bidding is still open, built on Confluent Intelligence.">
 <style>
   :root {
-    --bg: #f5f6f8; --panel: #ffffff; --ink: #14171f; --muted: #5d6475; --line: #e3e6ec;
-    --accent: #5b4ce0; --red: #d1344b; --red-soft: #fde8eb; --amber: #b86e00; --amber-soft: #fff3df;
-    --green: #1d8a5a; --green-soft: #e3f5ec; --chip: #eef0f4; --shadow: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.08);
+    --bg: #f4f5f7; --panel: #ffffff; --ink: #151821; --muted: #5d6475; --line: #e2e5eb; --soft: #f7f8fa;
+    --accent: #4f46e5; --accent-soft: #eef0ff;
+    --red: #c8283f; --red-soft: #fde8eb; --amber: #a35f00; --amber-soft: #fff2db; --green: #17804f; --green-soft: #e2f4ea;
+    --chip: #eef0f4; --shadow: 0 1px 2px rgba(16,24,40,.05), 0 1px 3px rgba(16,24,40,.07);
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #0f1117; --panel: #171a22; --ink: #e8eaf0; --muted: #9aa1b2; --line: #272b36;
-      --accent: #8f84ff; --red: #ff6b81; --red-soft: #3a1820; --amber: #ffb54d; --amber-soft: #3a2a10;
-      --green: #4cd39a; --green-soft: #12301f; --chip: #222633; --shadow: none;
+      --bg: #0f1117; --panel: #171a22; --ink: #e8eaf0; --muted: #9aa1b2; --line: #2a2e3a; --soft: #1c2029;
+      --accent: #8f84ff; --accent-soft: #232046;
+      --red: #ff6b81; --red-soft: #3a1820; --amber: #ffb54d; --amber-soft: #3a2a10; --green: #4cd39a; --green-soft: #12301f;
+      --chip: #232733; --shadow: none;
     }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  header { display: flex; align-items: center; gap: 16px; padding: 14px 24px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; flex-wrap: wrap; }
-  .brand { font-weight: 700; font-size: 18px; letter-spacing: -.01em; }
-  .brand small { display: block; font-weight: 500; font-size: 12px; color: var(--muted); }
-  .status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; max-width: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: var(--accent); }
+  code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--chip); padding: 1px 5px; border-radius: 4px; }
+  .muted { color: var(--muted); }
+  .spacer { flex: 1; }
+
+  /* header */
+  header { display: flex; align-items: center; gap: 14px; padding: 12px 24px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 3; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .brand svg { flex: none; color: var(--accent); }
+  .brand .name { font-weight: 700; font-size: 18px; letter-spacing: -.01em; line-height: 1.2; }
+  .brand .tag { font-size: 13px; color: var(--muted); line-height: 1.3; }
+  .status { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--muted); padding: 5px 11px; border: 1px solid var(--line); border-radius: 999px; max-width: 100%; }
   .status #status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
-  .dot.live { background: var(--green); box-shadow: 0 0 0 0 var(--green); animation: pulse 2s infinite; }
+  .dot.live { background: var(--green); animation: pulse 2s infinite; }
   .dot.down { background: var(--red); }
-  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(29,138,90,.5); } 70% { box-shadow: 0 0 0 8px rgba(29,138,90,0); } 100% { box-shadow: 0 0 0 0 rgba(29,138,90,0); } }
-  .spacer { flex: 1; }
-  button { font: inherit; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); padding: 7px 12px; cursor: pointer; }
-  button:hover { border-color: var(--accent); }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(23,128,79,.45); } 70% { box-shadow: 0 0 0 8px rgba(23,128,79,0); } 100% { box-shadow: 0 0 0 0 rgba(23,128,79,0); } }
+
+  main { padding: 22px 24px 40px; max-width: 1320px; margin: 0 auto; }
+  .intro { max-width: 80ch; margin: 0 0 18px; font-size: 16px; }
+  .intro b { font-weight: 650; }
+
+  /* how it works */
+  .flow { list-style: none; margin: 0 0 18px; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+  .step { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 6px; }
+  .step:not(:last-child)::after { content: "→"; position: absolute; right: -13px; top: 50%; transform: translateY(-50%); color: var(--muted); font-size: 16px; z-index: 1; background: var(--bg); line-height: 1; padding: 2px 0; }
+  .step-head { display: flex; align-items: center; gap: 8px; }
+  .step-n { width: 22px; height: 22px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-weight: 700; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+  .step-title { font-weight: 650; }
+  .step p { margin: 0; color: var(--muted); font-size: 13px; flex: 1; }
+  .step-stat { font-size: 13px; padding-top: 8px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  .step-stat b { font-size: 17px; font-weight: 700; }
+  .tech { font-size: 11px; font-weight: 600; letter-spacing: .03em; color: var(--accent); }
+  .t-red { color: var(--red); } .t-amber { color: var(--amber); } .t-green { color: var(--green); }
+
+  /* try it */
+  .try { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin-bottom: 24px; box-shadow: var(--shadow); display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: stretch; }
+  .try h2 { margin: 0 0 4px; }
+  .try p { margin: 0; color: var(--muted); font-size: 13px; }
+  button { font: inherit; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); padding: 8px 12px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .55; cursor: not-allowed; }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  button.danger { color: var(--red); }
-  button:disabled { opacity: .5; cursor: default; }
-  main { padding: 20px 24px 40px; max-width: 1440px; margin: 0 auto; }
-  .kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
-  .kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; box-shadow: var(--shadow); }
-  .kpi .label { font-size: 12px; color: var(--muted); }
-  .kpi .value { font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; margin-top: 2px; }
-  .kpi.red .value { color: var(--red); } .kpi.amber .value { color: var(--amber); }
-  .grid { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); gap: 20px; align-items: start; }
-  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; box-shadow: var(--shadow); border-left: 4px solid var(--line); }
-  .card.FREEZE_AWARD { border-left-color: var(--red); } .card.CLARIFY { border-left-color: var(--amber); } .card.PROCEED { border-left-color: var(--green); }
-  .card-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-  .tid { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); }
-  .title { font-weight: 600; }
-  .meta { color: var(--muted); font-size: 12px; margin-top: 2px; }
-  .badge { font-size: 11px; font-weight: 700; letter-spacing: .04em; padding: 3px 8px; border-radius: 6px; text-transform: uppercase; }
-  .badge.FREEZE_AWARD { background: var(--red-soft); color: var(--red); }
-  .badge.CLARIFY { background: var(--amber-soft); color: var(--amber); }
-  .badge.PROCEED { background: var(--green-soft); color: var(--green); }
-  .badge.pending { background: var(--chip); color: var(--muted); }
-  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; }
-  .chip { background: var(--chip); border-radius: 6px; padding: 2px 8px; font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-  .risk { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
-  .bar { flex: 1; height: 6px; background: var(--chip); border-radius: 999px; overflow: hidden; }
-  .bar > span { display: block; height: 100%; border-radius: 999px; }
-  .score { font-variant-numeric: tabular-nums; font-weight: 600; width: 38px; text-align: right; }
-  .headline { margin-top: 10px; }
-  details { margin-top: 8px; color: var(--muted); }
-  details summary { cursor: pointer; font-size: 12px; }
-  details ul { margin: 6px 0 0 18px; padding: 0; color: var(--ink); }
-  .actions { display: flex; gap: 8px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
-  .actions input { flex: 1; min-width: 160px; font: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); }
-  .ruling { margin-top: 12px; font-size: 13px; padding: 8px 10px; border-radius: 8px; background: var(--chip); }
-  .spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.9s linear infinite; vertical-align: -2px; }
+  .scenario { text-align: left; display: flex; flex-direction: column; gap: 3px; padding: 11px 14px; border-radius: 10px; background: var(--soft); }
+  .scenario b { font-size: 15px; }
+  .scenario .what { font-size: 13px; color: var(--muted); }
+  .scenario .expect { font-size: 12px; font-weight: 600; margin-top: 2px; }
+
+  /* sections */
+  .grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 24px; align-items: start; }
+  h2 { font-size: 17px; margin: 0 0 2px; font-weight: 650; letter-spacing: -.01em; }
+  .sub { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 0 0 14px; font-size: 13px; color: var(--muted); }
+  .legend > span { display: inline-flex; align-items: center; gap: 6px; }
+  .tokenbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 14px; font-size: 13px; color: var(--muted); }
+  .tokenbar input { flex: 1; min-width: 160px; max-width: 320px; font: inherit; font-size: 14px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); }
+  .tokenbar input:focus, .tokenbar input.need { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .case-title a { font-size: 12px; font-weight: 500; margin-left: 4px; white-space: nowrap; }
+
+  /* verdict pills */
+  .verdict { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; letter-spacing: .02em; padding: 3px 9px; border-radius: 6px; text-transform: uppercase; white-space: nowrap; }
+  .verdict.FREEZE_AWARD { background: var(--red-soft); color: var(--red); }
+  .verdict.CLARIFY { background: var(--amber-soft); color: var(--amber); }
+  .verdict.PROCEED { background: var(--green-soft); color: var(--green); }
+  .verdict.pending, .verdict.UNKNOWN { background: var(--chip); color: var(--muted); }
+
+  /* case cards */
+  .case { background: var(--panel); border: 1px solid var(--line); border-left: 5px solid var(--line); border-radius: 12px; padding: 14px 18px 16px; margin-bottom: 14px; box-shadow: var(--shadow); }
+  .case.FREEZE_AWARD { border-left-color: var(--red); } .case.CLARIFY { border-left-color: var(--amber); } .case.PROCEED { border-left-color: var(--green); }
+  .case-top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .risk { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+  .risk b { color: var(--ink); font-variant-numeric: tabular-nums; }
+  .meter { width: 90px; height: 7px; background: var(--chip); border-radius: 999px; overflow: hidden; display: inline-block; }
+  .meter > span { display: block; height: 100%; border-radius: 999px; }
+  .when { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
+  .case-title { font-size: 16px; font-weight: 650; margin: 10px 0 2px; line-height: 1.35; overflow-wrap: anywhere; }
+  .meta { color: var(--muted); font-size: 13px; }
+  .block { margin-top: 12px; }
+  .label { font-size: 12px; font-weight: 650; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; margin-bottom: 5px; }
+  .label .fine { text-transform: none; letter-spacing: 0; font-weight: 500; }
+  .flags, .checked { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .flag { font-size: 13px; padding: 3px 9px; border-radius: 6px; background: var(--red-soft); color: var(--red); font-weight: 550; cursor: help; }
+  .case.CLARIFY .flag, .case.PROCEED .flag { background: var(--amber-soft); color: var(--amber); }
+  .headline { margin: 0; font-size: 15px; }
+  .investigating { margin: 0; color: var(--muted); }
+  .checked { margin-top: 8px; font-size: 12px; color: var(--muted); }
+  .tool { background: var(--chip); color: var(--ink); border-radius: 6px; padding: 2px 8px; font-size: 12px; cursor: help; }
+  /* evidence */
+  .evidence { margin-top: 12px; }
+  .ev-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+  .ev-head .label { margin: 0; }
+  .ev-count { font-size: 11px; font-weight: 700; min-width: 22px; text-align: center; padding: 1px 7px; border-radius: 999px; background: var(--chip); color: var(--ink); }
+  .ev-tally { display: inline-flex; gap: 6px; flex-wrap: wrap; margin-left: auto; cursor: help; }
+  .ev-pol { font-size: 12px; font-weight: 650; padding: 2px 9px; border-radius: 999px; white-space: nowrap; }
+  .ev-pol.up { background: var(--red-soft); color: var(--red); }
+  .ev-pol.down { background: var(--green-soft); color: var(--green); }
+  .ev-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+  .ev-item { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px; align-items: start; padding: 9px 12px; background: var(--soft); border: 1px solid var(--line); border-left: 3px solid var(--red); border-radius: 8px; }
+  .ev-item.down { border-left-color: var(--green); }
+  .ev-mark { width: 24px; height: 24px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; background: var(--red-soft); color: var(--red); }
+  .ev-item.down .ev-mark { background: var(--green-soft); color: var(--green); }
+  .ev-title { font-size: 13px; font-weight: 700; margin-bottom: 1px; }
+  .ev-body p { margin: 0; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+  .ev-body b { font-weight: 650; }
+  .ent { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--chip); color: var(--ink); padding: 0 3px; border-radius: 4px; white-space: nowrap; }
+  .ent.case-ref { background: var(--accent-soft); color: var(--accent); }
+  .evidence:not(.open) .ev-item:nth-child(n+4) { display: none; }
+  .ev-more { margin-top: 8px; font-size: 13px; padding: 6px 12px; color: var(--accent); background: var(--panel); }
+  .decide { background: var(--soft); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .actions input { flex: 1; min-width: 180px; font: inherit; font-size: 14px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); }
+  .ruling { margin-top: 12px; font-size: 14px; padding: 9px 12px; border-radius: 10px; background: var(--chip); }
+  .ruling.yes { background: var(--red-soft); } .ruling.no { background: var(--green-soft); }
+  .spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.9s linear infinite; flex: none; }
   @keyframes spin { to { transform: rotate(360deg); } }
-  .empty { color: var(--muted); padding: 28px; text-align: center; border: 1px dashed var(--line); border-radius: 12px; }
-  .table-wrap { overflow-x: auto; }
-  table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; box-shadow: var(--shadow); }
-  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); font-size: 12px; white-space: nowrap; }
-  th { color: var(--muted); font-weight: 600; }
-  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .empty { color: var(--muted); padding: 28px; text-align: center; border: 1px dashed var(--line); border-radius: 12px; background: var(--panel); }
+
+  /* side tables */
+  .side > section { margin-bottom: 26px; }
+  .lt { font-size: 12px; font-weight: 600; color: var(--accent); margin-left: 6px; }
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); box-shadow: var(--shadow); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px 8px; border-bottom: 1px solid var(--line); font-size: 13px; white-space: nowrap; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   tr:last-child td { border-bottom: none; }
-  .hot { color: var(--red); font-weight: 600; } .low { color: var(--amber); font-weight: 600; }
-  .vendor { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
-  .lt { text-transform: none; letter-spacing: 0; font-weight: 500; color: var(--accent); }
-  .muted { color: var(--muted); }
-  .ws { font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 5px; letter-spacing: .03em; }
+  .hot { color: var(--red); font-weight: 650; } .low { color: var(--amber); font-weight: 650; }
+  .vendor { max-width: 124px; overflow: hidden; text-overflow: ellipsis; }
+  .vid, .tid { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
+  .ws { font-size: 12px; font-weight: 650; padding: 2px 7px; border-radius: 5px; cursor: help; }
   .ws.CONFIRMED_RISK { background: var(--red-soft); color: var(--red); }
   .ws.SUSPECTED { background: var(--amber-soft); color: var(--amber); }
   .ws.CLEARED_BY_AUDITOR { background: var(--green-soft); color: var(--green); }
   .ws.UNDER_REVIEW { background: var(--chip); color: var(--muted); }
-  .toast { position: fixed; bottom: 20px; right: 20px; max-width: calc(100vw - 40px); background: var(--ink); color: var(--bg); padding: 10px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none; }
-  .toast.show { opacity: .95; }
-  @media (max-width: 1100px) { .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } .grid { grid-template-columns: 1fr; } }
-  @media (max-width: 560px) { header, main { padding-left: 16px; padding-right: 16px; } .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .toast { left: 16px; right: 16px; bottom: 16px; max-width: none; } }
+  .key { margin: 8px 2px 0; font-size: 12px; color: var(--muted); }
+
+  footer { margin-top: 12px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; max-width: 100ch; }
+  .toast { position: fixed; bottom: 20px; right: 20px; max-width: min(460px, calc(100vw - 40px)); background: var(--ink); color: var(--bg); padding: 10px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 5; }
+  .toast.show { opacity: .96; }
+
+  @media (max-width: 1100px) {
+    .flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .step::after { display: none; }
+    .grid { grid-template-columns: minmax(0, 1fr); }
+    .try { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+    .try > div:first-child { grid-column: 1 / -1; }
+  }
+  @media (max-width: 600px) {
+    header, main { padding-left: 16px; padding-right: 16px; }
+    header { position: static; }
+    .intro { font-size: 15px; }
+    .flow, .try { grid-template-columns: minmax(0, 1fr); }
+    .case { padding: 12px 14px 14px; }
+    .toast { left: 16px; right: 16px; bottom: 16px; max-width: none; }
+  }
 </style>
 </head>
 <body>
 <header>
-  <div class="brand">BidSentinel<small>Live procurement watchdog · Confluent Cloud</small></div>
-  <span class="status"><span id="dot" class="dot"></span><span id="status">connecting…</span></span>
+  <div class="brand">
+    <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+    <div>
+      <div class="name">BidSentinel</div>
+      <div class="tag">Catches bid-rigging in government tenders while bidding is still open</div>
+    </div>
+  </div>
   <span class="spacer"></span>
-  <button id="inject-cartel" disabled data-hint="3 linked vendors bid 97-99% of the estimate at the last second">Inject cartel</button>
-  <button id="inject-outlier" disabled data-hint="An honest manufacturer bids 52% of the estimate">Inject outlier</button>
+  <span class="status" title=""><span id="dot" class="dot"></span><span id="status">connecting…</span></span>
 </header>
 <main>
-  <section class="kpis" id="kpis"></section>
+  <p class="intro">Bid-rigging is when "competing" companies secretly agree who wins a public tender, and at what price. Auditors usually find it months later. <b>BidSentinel checks every tender the moment bidding closes</b>, so a suspicious contract can be stopped before it is signed.</p>
+
+  <ol class="flow" id="flow" aria-label="How it works"></ol>
+
+  <section class="try" aria-labelledby="try-title">
+    <div>
+      <h2 id="try-title">Try it live</h2>
+      <p id="try-note">Add a scenario to the next free bidding round. Rounds close every minute, and a card appears under <b>Flagged tenders</b> once that round closes.</p>
+    </div>
+    <button id="inject-cartel" class="scenario" disabled>
+      <b>Simulate a cartel</b>
+      <span class="what">3 secretly linked companies bid 97–99% of the budget ceiling in the last seconds.</span>
+      <span class="expect t-red">Expected: Freeze award</span>
+    </button>
+    <button id="inject-outlier" class="scenario" disabled>
+      <b>Simulate a cheap but honest bid</b>
+      <span class="what">A manufacturer selling direct bids 52% of the budget ceiling.</span>
+      <span class="expect t-amber">Expected: Ask to clarify, not an alarm</span>
+    </button>
+  </section>
+
   <section class="grid">
     <div>
-      <h2>Case board</h2>
-      <div id="cases"><div class="empty">No risk signals yet. Normal traffic raises none; inject a scenario.</div></div>
+      <h2>Flagged tenders</h2>
+      <p class="sub">Newest first. Each card is one tender the rules flagged, with the AI agent's decision and the evidence behind it.</p>
+      <div class="legend" aria-label="What the decisions mean">
+        <span><span class="verdict FREEZE_AWARD">Freeze award</span> likely collusion: stop the contract</span>
+        <span><span class="verdict CLARIFY">Ask to clarify</span> unusual: ask for a price breakdown</span>
+        <span><span class="verdict PROCEED">Proceed</span> no real concern</span>
+        <span>Risk score: 0 = clean, 1 = almost certainly collusion</span>
+      </div>
+      <label class="tokenbar">Auditor token <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="Needed only to confirm or dismiss findings"></label>
+      <div id="cases"><div class="empty">No tender has been flagged yet. Normal bidding raises no flags; use <b>Try it live</b> above.</div></div>
     </div>
-    <div>
-      <h2>Vendor watchlist <span class="lt" id="lt-status">· Lightning Table</span></h2>
-      <div class="table-wrap" style="margin-bottom:20px">
-        <table>
-          <thead><tr><th>Vendor</th><th>Status</th><th class="num">Flagged</th><th class="num">Frozen</th><th class="num">Auditor ✓/✗</th><th class="num">Max risk</th></tr></thead>
-          <tbody id="watchlist"><tr><td colspan="6" class="muted">No vendor has been flagged yet.</td></tr></tbody>
-        </table>
-      </div>
-      <h2>Live bids</h2>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Time</th><th>Tender</th><th>Vendor</th><th class="num">% est.</th><th class="num">Left</th></tr></thead>
-          <tbody id="bids"></tbody>
-        </table>
-      </div>
+    <div class="side">
+      <section>
+        <h2>Vendor risk memory <span class="lt" id="lt-status">Lightning Table</span></h2>
+        <p class="sub">A Lightning Table (<code>vendor_risk_state</code>) with one live row per company, kept up to date by Flink. The agent reads it before every decision, so a company's history follows it to its next tender.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Company</th><th>Status</th><th class="num" title="Tenders where this company was flagged">Flagged</th><th class="num" title="Agent recommended freezing the award">Freeze</th><th class="num" title="Auditor confirmed / dismissed">Auditor ✓/✗</th><th class="num" title="Highest risk score so far">Top risk</th></tr></thead>
+            <tbody id="watchlist"><tr><td colspan="6" class="muted">No company has been flagged yet.</td></tr></tbody>
+          </table>
+        </div>
+      </section>
+      <section>
+        <h2>Live bids</h2>
+        <p class="sub">Every bid as it arrives in Kafka. Tenders are real public 2026 plans from SIRUP; the bidders are simulated.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Time</th><th>Tender</th><th>Company</th><th class="num">% of ceiling</th><th class="num">Before close</th></tr></thead>
+            <tbody id="bids"><tr><td colspan="5" class="muted">Waiting for bids…</td></tr></tbody>
+          </table>
+        </div>
+        <p class="key"><span class="hot">Red</span>: within 3% of the ceiling, or in the last 15 seconds. <span class="low">Amber</span>: under 60% of the ceiling.</p>
+      </section>
     </div>
   </section>
+
+  <footer>
+    Built on <b>Confluent Cloud</b>: Kafka, Flink SQL, Streaming Agents (Claude, managed by Confluent) and Lightning Tables.
+    Tenders are real public procurement plans (RUP) from SIRUP; companies, people and bids are simulated, so no real company is accused.
+    The agent only recommends: freezing an award is always an auditor's decision.
+    <a href="https://github.com/fabrianivan/bidsentinel" target="_blank" rel="noopener">Source on GitHub</a>
+  </footer>
 </main>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
-const time = (ms) => ms ? new Date(ms).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"}) : "";
+const time = (ms) => ms ? new Date(ms).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false}) : "";
 const drafts = {};               // keep typed notes across re-renders
 const openEvidence = new Set();  // keep expanded evidence lists open across re-renders
 const rendered = {};             // last data drawn per section: redraw only what changed
 const POLL_MS = 2000, RETRY_MS = 10000;
 const TOKEN_KEY = "bidsentinel.actionToken";
-const INJECT_OFF = "Needs the scenario commands topic: run terraform apply, then start bid_generator.py";
-let injectEnabled = false;
+const TRY_ON = 'Add a scenario to the next free bidding round. Rounds close every minute, and a card appears under <b>Flagged tenders</b> once that round closes. Anyone can try it.';
+const TRY_OFF = "Simulation is unavailable right now. Try again shortly.";
+let injectEnabled = null;
 let toastTimer = 0;
+
+// Plain-language names for the codes the pipeline emits: [short label, explanation].
+const FLAGS = {
+  SHARED_DIRECTOR: ["Shared director", "Two or more bidders have the same company director"],
+  SHARED_IP: ["Same IP address", "Two or more bidders submitted from the same IP address"],
+  ESTIMATE_HUGGING: ["All bids near the ceiling", "3+ bidders and every bid is at least 97% of the budget ceiling"],
+  LATE_BURST: ["Last-second bids", "Most bids arrived in the final 15 seconds"],
+  NEW_VENDOR: ["Brand-new company", "A bidder was registered less than 30 days ago"],
+  ABNORMALLY_LOW_BID: ["Unusually low bid", "The lowest bid is under 60% of the budget ceiling"],
+};
+const VERDICTS = {
+  FREEZE_AWARD: ["Freeze award", "Likely collusion: stop the contract award and alert the audit team"],
+  CLARIFY: ["Ask to clarify", "Unusual but possibly honest: ask the bidder for a price breakdown"],
+  PROCEED: ["Proceed", "No real concern: award as normal"],
+  pending: ["Investigating", "The AI agent is checking this tender now"],
+};
+const TOOLS = {
+  investigate_vendors: ["Company registry & links", "Registry profiles of every bidder plus hidden links (shared director, address, IP)"],
+  get_vendor_profile: ["Company registry", "Registry profile of a bidder"],
+  find_related_vendors: ["Hidden links", "Shared directors, addresses and IP addresses between bidders"],
+  get_bid_history: ["Bid history", "The bidder's past bids and wins"],
+  search_past_cases: ["Past audit cases", "Similar cases auditors have already closed"],
+  get_auditor_rulings: ["Auditor rulings", "Recent confirm/dismiss rulings from auditors"],
+  queryData: ["Vendor risk memory", "Queried the vendor_risk_state Lightning Table through the Real-Time Context Engine"],
+  getMetadata: ["Lightning Table schema", "Read the Lightning Table's columns"],
+  send_alert: ["Alerted auditors", "Sent an alert to the audit team"],
+};
+const WATCH = {
+  CONFIRMED_RISK: ["Confirmed risk", "An auditor confirmed a finding against this company"],
+  SUSPECTED: ["Suspected", "The agent recommended freezing an award; no auditor has confirmed it yet"],
+  CLEARED_BY_AUDITOR: ["Cleared", "An auditor dismissed the finding as a false alarm"],
+  UNDER_REVIEW: ["Under review", "Flagged, but the agent did not recommend a freeze"],
+};
+const named = (map, key) => map[key] || [String(key || "").replaceAll("_", " ").toLowerCase(), ""];
 
 function toast(msg) {
   const t = $("toast");
   t.textContent = msg;
   t.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove("show"), 3200);
+  toastTimer = setTimeout(() => t.classList.remove("show"), 4500);
 }
 
 function changed(key, value) {
@@ -154,57 +324,158 @@ function changed(key, value) {
 
 // ------------------------------------------------------------------ rendering
 
-function renderKpis(k) {
+function renderFlow(k) {
   k = k || {};
-  const tiles = [
-    ["Bids · last 5 min", k.bids_5m],
-    ["Open tenders", k.open_tenders],
-    ["Risk signals", k.signals],
-    ["Awards frozen", k.frozen, "red"],
-    ["Awaiting auditor", k.awaiting_review, k.awaiting_review ? "amber" : ""],
-    ["Auditor agreement", k.auditor_agreement == null ? "–" : k.auditor_agreement + "%"],
+  const n = (v) => esc(v == null ? "–" : v);
+  const steps = [
+    ["Bids stream in", "Every bid on every open tender lands in Kafka the moment it is placed.", "Kafka",
+      `<b>${n(k.bids_5m)}</b> bids in 5 min · <b>${n(k.open_tenders)}</b> tenders open`],
+    ["Rules spot red flags", "When bidding closes, Flink SQL checks six red-flag rules within seconds.", "Flink SQL",
+      `<b>${n(k.flagged ?? k.signals)}</b> tenders flagged`],
+    ["AI agent investigates", "A Streaming Agent (Claude) checks registries, hidden links, past cases and vendor history, then decides.", "Streaming Agent · Lightning Table",
+      `<b class="t-red">${n(k.frozen)}</b> freeze · <b class="t-amber">${n(k.clarify)}</b> clarify · <b class="t-green">${n(k.proceed)}</b> proceed` + (k.investigating ? ` · <b>${n(k.investigating)}</b> investigating now` : "")],
+    ["Auditor decides, agent learns", "An auditor confirms or dismisses each finding. The ruling flows back, and the agent uses it next time.", "Kafka feedback loop",
+      `<b>${n(k.awaiting_review)}</b> awaiting a ruling` + (k.auditor_agreement == null ? "" : ` · auditors agreed <b>${n(k.auditor_agreement)}%</b>`)],
   ];
-  $("kpis").innerHTML = tiles.map(([l, v, cls]) => `<div class="kpi ${cls || ""}"><div class="label">${esc(l)}</div><div class="value">${esc(v)}</div></div>`).join("");
+  $("flow").innerHTML = steps.map(([title, text, tech, stat], i) => `<li class="step">
+    <div class="step-head"><span class="step-n">${i + 1}</span><span class="step-title">${esc(title)}</span></div>
+    <p>${esc(text)}</p><div class="tech">${esc(tech)}</div><div class="step-stat">${stat}</div></li>`).join("");
 }
 
 function riskColor(s) { return s >= 0.7 ? "var(--red)" : s >= 0.35 ? "var(--amber)" : "var(--green)"; }
+function riskWord(s) { return s >= 0.7 ? "high" : s >= 0.35 ? "medium" : "low"; }
+function money(amount, currency) {
+  if (amount == null || amount === "" || !currency) return "";
+  try { return new Intl.NumberFormat("en", {style: "currency", currency, notation: "compact", maximumFractionDigits: 1}).format(Number(amount)); }
+  catch (e) { return `${currency} ${Number(amount).toLocaleString("en")}`; }
+}
+const httpsUrl = (u) => typeof u === "string" && u.startsWith("https://");
+
+// ---- evidence: the agent's own labels as titles, key facts highlighted, and each item marked as
+// pointing to collusion or to an innocent explanation. The marking is a keyword hint, not a verdict.
+const EV_SHOWN = 3;
+// Tested against every live evidence item: negations that are themselves evidence of collusion
+// ("no prior public contracts", "dismissed none", "likely legitimate") stay suspicious.
+const REASSURING = /(\bno (?:\w+[ -]){0,2}collusion|\bno shared|\bzero shared|\bno links?\b|\bno prior(?! (?:public |completed )?contracts)|\bno former|non-blacklisted|\bno (?:vendor|bidder)s? (?:is|are|has|have)\b|\bno bid[- ]rotation|\bno sniping|\bno clustering|\bno anomal|\binconsistent with cover|\bnot fraud|\bnormal range|\bruling out|\bruled out|\bcredible|(?<!likely )\blegitimate|\bmanufacturer|\bon-time|no[ _]wrongdoing|\bdismissed(?! none)|cleared|\bupheld|\bare clean|\bis clean|none have escalated|no escalating|may proceed)/i;
+
+// The agent sometimes says outright that a clean-sounding fact does not help the vendors.
+const NOT_MITIGATING = /does not mitigate|no basis to discount|not a mitigating/i;
+
+function splitLabel(text) {
+  // "SHARED_DIRECTOR: V-901 ...", "AUDITOR HISTORY — NO DISMISSALS: ..." or "RISK STATE — all three ..."
+  const caps = text.match(/^([A-Z][A-Z0-9_ /&'—–-]{2,60}?)\s*:\s*([\s\S]+)$/)
+    || text.match(/^([A-Z][A-Z0-9_ /&'-]{2,48}?)\s*(?:—|–| - )\s*([\s\S]+)$/);
+  if (caps && /[A-Z]{3}/.test(caps[1])) {
+    const label = caps[1].replaceAll("_", " ").trim().toLowerCase().replace(/\b(ip|idr|eur|rup)\b/g, (w) => w.toUpperCase());
+    return [label.charAt(0).toUpperCase() + label.slice(1), caps[2]];
+  }
+  // "Past case AC-2025-007 (medical supplies, bid at 52%): clarification revealed ...". A head that
+  // is a sentence ("... is", "... confirms") or leaves a bracket open stays in the body instead.
+  const colon = text.indexOf(": ");
+  const head = colon > 0 ? text.slice(0, colon) : "";
+  if (colon > 0 && colon <= 60 && !/[.;!?]/.test(head) && head.split("(").length === head.split(")").length
+      && !/\b(?:is|are|was|were|confirms|warns|notes|shows|matches)\b/i.test(head)) {
+    // "ABNORMALLY_LOW_BID flag triggered" -> "Unusually low bid flag triggered"
+    const title = head.replace(/\b[A-Z]+(?:_[A-Z]+)+\b/g, (code) => FLAGS[code] ? FLAGS[code][0] : code.replaceAll("_", " ").toLowerCase());
+    return [title.charAt(0).toUpperCase() + title.slice(1), text.slice(colon + 2)];
+  }
+  return ["", text];
+}
+
+// Escape first, then wrap ids, amounts and percentages: the patterns only match letters, digits and
+// . , ~ % – - so they can never reach into an escaped entity or a tag added earlier. Every
+// alternative starts at a word boundary, which keeps long digit runs linear.
+function highlight(text) {
+  return esc(text)
+    .replace(/\b(V-\d{3,}|D-\d{4}|T\d{4,}-\d+|(?<![\d.,]|(?:Rp|IDR|EUR|USD)\s?~?)\d{1,3}(?:\.\d{1,3}){3}(?!\.\d))\b/g, '<span class="ent">$1</span>')
+    .replace(/\b(AC-\d{4}-\d+)\b/g, '<span class="ent case-ref">$1</span>')
+    .replace(/(\b(?:IDR|EUR|USD|Rp)\s?~?\d[\d.,]*(?:\s(?:billion|million|thousand)|[BMK]\b)?|\b\d+(?:\.\d+)?(?:\s?[–-]\s?\d+(?:\.\d+)?)?%|\b\d[\d,]*\s(?:days?|weeks?|months?|years?|seconds?)\b)/g, "<b>$1</b>");
+}
+
+function renderEvidence(evidence, tenderId) {
+  const items = (Array.isArray(evidence) ? evidence : evidence ? [evidence] : [])
+    .map((e) => typeof e === "string" || typeof e === "number" ? String(e).trim() : "").filter(Boolean)
+    .map((text) => ({text, reassuring: REASSURING.test(text) && !NOT_MITIGATING.test(text)}));
+  if (!items.length) return "";
+  const open = items.length <= EV_SHOWN || openEvidence.has(tenderId);
+  const down = items.filter((i) => i.reassuring).length, up = items.length - down;
+  const rows = items.map((item, n) => {
+    const [title, body] = splitLabel(item.text);
+    const pol = item.reassuring ? "down" : "up";
+    return `<li class="ev-item ${pol}"><span class="ev-mark" title="${item.reassuring ? "Points to an innocent explanation" : "Points to collusion"}">${n + 1}</span>
+      <div class="ev-body">${title ? `<div class="ev-title">${highlight(title)}</div>` : ""}<p>${highlight(body)}</p></div></li>`;
+  }).join("");
+  return `<div class="evidence${open ? " open" : ""}" data-evidence="${esc(tenderId)}">
+    <div class="ev-head"><span class="label">Evidence the agent cited</span><span class="ev-count">${items.length}</span>
+      <span class="ev-tally" title="A hint from the wording of each item: red points to collusion, green to an innocent explanation">
+        ${up ? `<span class="ev-pol up">▲ ${up} suspicious</span>` : ""}${down ? `<span class="ev-pol down">✓ ${down} reassuring</span>` : ""}</span></div>
+    <ol class="ev-list">${rows}</ol>
+    ${items.length > EV_SHOWN ? `<button type="button" class="ev-more" data-evidence-toggle="${esc(tenderId)}" aria-expanded="${open}">${open ? "Show fewer" : `Show all ${items.length}`}</button>` : ""}
+  </div>`;
+}
 
 function renderCase(r) {
   const c = r.case || {};
-  const action = c.action || "pending";
-  const score = typeof c.risk_score === "number" ? c.risk_score : null;
-  const flags = (r.flags || []).map((f) => `<span class="chip">${esc(f)}</span>`).join("");
-  const pct = r.min_pct != null ? ` · bids ${esc(r.min_pct)}–${esc(r.max_pct)}% of estimate` : "";
-  let body;
+  const action = r.case ? (c.action || "UNKNOWN") : "pending";
+  const [verdict, meaning] = named(VERDICTS, action);
+  const score = typeof c.risk_score === "number" ? Math.min(Math.max(c.risk_score, 0), 1) : null;
+  const flags = (r.flags || []).map((f) => { const [name, why] = named(FLAGS, f); return `<span class="flag" title="${esc(why)}">${esc(name)}</span>`; }).join("");
+  const range = r.min_pct == null ? "" : r.min_pct === r.max_pct ? `bids at ${r.min_pct}% of the ceiling` : `bids at ${r.min_pct}–${r.max_pct}% of the ceiling`;
+  const people = (r.vendors && r.vendors.length ? r.vendors : (r.vendor_ids || []).map((id) => ({id})))
+    .map((v) => v.name ? `${v.name} (${v.id})` : v.id);
+  const vendors = people.length ? "bidders: " + people.join(", ") : "";
+  const category = r.category ? String(r.category).replaceAll("_", " ") : "";
+  const budget = money(r.budget, r.currency);
+  const meta = [r.agency, category, budget ? "budget ceiling " + budget : "", range, vendors].filter(Boolean).map(esc).join(" · ");
+
+  let finding;
   if (!r.case) {
-    body = `<div class="headline"><span class="spinner"></span> Agent investigating: looking up vendors, links, bid history and past cases…</div>`;
+    finding = `<div class="block"><div class="label">What the AI agent found</div>
+      <p class="investigating">Investigating now: company registry, hidden links between bidders, past audit cases and the vendor risk memory…</p></div>`;
   } else {
-    const evidence = (c.evidence || []).map((e) => `<li>${esc(e)}</li>`).join("");
-    const tools = (c.tools_used || []).map((t) => `<span class="chip">${esc(t)}</span>`).join("");
-    body = `
-      ${score != null ? `<div class="risk"><div class="bar"><span style="width:${Math.round(Math.min(Math.max(score, 0), 1) * 100)}%;background:${riskColor(score)}"></span></div><span class="score">${esc(score.toFixed(2))}</span></div>` : ""}
-      <div class="headline">${esc(c.headline || "")}</div>
-      ${evidence ? `<details data-evidence="${esc(r.tender_id)}"${openEvidence.has(r.tender_id) ? " open" : ""}><summary>Evidence (${(c.evidence || []).length})</summary><ul>${evidence}</ul></details>` : ""}
-      ${tools ? `<div class="chips">${tools}</div>` : ""}
-      ${r.decision ? `<div class="ruling">Auditor <b>${esc(r.decision.decision)}</b> this finding${r.decision.note ? `: “${esc(r.decision.note)}”` : ""} · ${esc(time(r.decision.at))}</div>` : `
+    // tools_used may carry arguments, e.g. "queryData (vendor_risk_state)": name each tool once.
+    const tools = [...new Set((Array.isArray(c.tools_used) ? c.tools_used : []).map((t) => String(t).split(" (")[0].trim()))]
+      .map((t) => { const [name, what] = named(TOOLS, t); return `<span class="tool" title="${esc(what || t)}">${esc(name)}</span>`; }).join("");
+    finding = `<div class="block"><div class="label">What the AI agent found</div>
+      <p class="headline">${esc(c.headline || "")}</p>
+      ${renderEvidence(c.evidence, r.tender_id)}
+      ${tools ? `<div class="checked">Checked:${tools}</div>` : ""}</div>`;
+  }
+
+  let decide = "";
+  if (r.decision) {
+    const d = r.decision.decision;
+    const text = d === "CONFIRMED" ? "✓ An auditor <b>confirmed</b> this finding" : d === "DISMISSED" ? "✗ An auditor <b>dismissed</b> this finding as a false alarm" : `An auditor ruled <b>${esc(d)}</b>`;
+    decide = `<div class="ruling ${d === "CONFIRMED" ? "yes" : d === "DISMISSED" ? "no" : ""}">${text}${r.decision.note ? `: “${esc(r.decision.note)}”` : ""} <span class="muted">· ${esc(time(r.decision.at))}</span></div>`;
+  } else if (r.case) {
+    decide = `<div class="block decide"><div class="label">Auditor's call <span class="fine">· your ruling goes back to the agent through Kafka</span></div>
       <div class="actions">
         <input placeholder="Note for the record (optional)" aria-label="Note for the record" data-note="${esc(r.tender_id)}" value="${esc(drafts[r.tender_id] || "")}">
-        <button class="primary" data-decide="CONFIRMED" data-tender="${esc(r.tender_id)}">Confirm</button>
-        <button class="danger" data-decide="DISMISSED" data-tender="${esc(r.tender_id)}">Dismiss</button>
-      </div>`}`;
+        <button class="primary" data-decide="CONFIRMED" data-tender="${esc(r.tender_id)}">Confirm finding</button>
+        <button data-decide="DISMISSED" data-tender="${esc(r.tender_id)}">Dismiss: false alarm</button>
+      </div></div>`;
   }
-  return `<article class="card ${esc(action)}">
-    <div class="card-head"><span class="badge ${esc(action)}">${esc(action.replace("_", " "))}</span><span class="title">${esc(r.title || "")}</span><span class="tid">${esc(r.tender_id)}</span></div>
-    <div class="meta">${esc(r.agency || "")} · ${esc(r.category || "")}${pct} · vendors ${esc((r.vendor_ids || []).join(", "))}</div>
-    <div class="chips">${flags}</div>
-    ${body}
+
+  return `<article class="case ${esc(action)}">
+    <div class="case-top">
+      <span class="verdict ${esc(action)}" title="${esc(meaning)}">${r.case ? "" : '<span class="spinner"></span>'}${esc(verdict)}</span>
+      ${score != null ? `<span class="risk" title="Risk score: 0 = clean, 1 = almost certainly collusion"><span class="meter"><span style="width:${Math.round(score * 100)}%;background:${riskColor(score)}"></span></span>Risk <b>${esc(score.toFixed(2))}</b> ${riskWord(score)}</span>` : ""}
+      <span class="spacer"></span>
+      <span class="when" title="Tender id · time">${esc(r.tender_id)} · ${esc(time(r.at))}</span>
+    </div>
+    <h3 class="case-title">${esc(r.title || r.tender_id)}${httpsUrl(r.source_url) ? ` <a href="${esc(r.source_url)}" target="_blank" rel="noopener" title="The real public procurement plan on SIRUP">SIRUP record ↗</a>` : ""}</h3>
+    <div class="meta">${meta}</div>
+    <div class="block"><div class="label">Why the rules flagged it</div><div class="flags">${flags || '<span class="muted">–</span>'}</div></div>
+    ${finding}
+    ${decide}
   </article>`;
 }
 
 function renderCases(cases) {
   const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.note : null;
   const caret = focused != null ? document.activeElement.selectionStart : null;
-  $("cases").innerHTML = cases.length ? cases.map(renderCase).join("") : `<div class="empty">No risk signals yet. Normal traffic raises none; inject a scenario.</div>`;
+  $("cases").innerHTML = cases.length ? cases.map(renderCase).join("")
+    : `<div class="empty">No tender has been flagged yet. Normal bidding raises no flags; use <b>Try it live</b> above.</div>`;
   if (focused != null) {
     const el = document.querySelector(`[data-note="${CSS.escape(focused)}"]`);
     if (el) { el.focus(); const at = caret == null ? el.value.length : caret; el.setSelectionRange(at, at); }
@@ -212,54 +483,56 @@ function renderCases(cases) {
 }
 
 function renderBids(bids) {
+  if (!bids.length) { $("bids").innerHTML = `<tr><td colspan="5" class="muted">Waiting for bids…</td></tr>`; return; }
   $("bids").innerHTML = bids.map((b) => {
     const cls = b.pct >= 97 ? "hot" : b.pct < 60 ? "low" : "";
     const late = b.seconds_before_close <= 15 ? "hot" : "";
-    return `<tr><td>${esc(time(b.at))}</td><td class="tid">${esc(b.tender_id)}</td><td class="vendor" title="${esc(b.vendor_name)}">${esc(b.vendor_name)}</td><td class="num ${cls}">${esc(b.pct)}</td><td class="num ${late}">${esc(b.seconds_before_close)}s</td></tr>`;
+    return `<tr><td>${esc(time(b.at))}</td><td class="tid">${esc(b.tender_id)}</td><td class="vendor" title="${esc(b.vendor_name)}">${esc(b.vendor_name)}</td><td class="num ${cls}">${esc(b.pct)}%</td><td class="num ${late}">${esc(b.seconds_before_close)} s</td></tr>`;
   }).join("");
 }
 
 function renderWatchlist(rows, status) {
-  const ms = status && status.lightning_ms;
-  $("lt-status").textContent = status && status.lightning === "live"
-    ? `· Lightning Table · ${ms} ms` : `· Lightning Table · ${status ? status.lightning : "off"}`;
+  const live = status && status.lightning === "live";
+  const lt = $("lt-status");
+  lt.textContent = live ? `Lightning Table · live · ${status.lightning_ms} ms query` : `Lightning Table · ${status && status.lightning ? status.lightning : "off"}`;
   if (!rows || !rows.length || !changed("watchlist", rows)) return;
   $("watchlist").innerHTML = rows.map((r) => {
     const risk = r.max_risk_score != null && r.max_risk_score !== "" ? Number(r.max_risk_score).toFixed(2) : "–";
-    return `<tr><td class="vendor" title="${esc(r.vendor_name)}">${esc(r.vendor_id)} · ${esc(r.vendor_name)}</td>
-      <td><span class="ws ${esc(r.watch_status)}">${esc((r.watch_status || "").replaceAll("_", " "))}</span></td>
+    const [name, why] = named(WATCH, r.watch_status);
+    return `<tr><td class="vendor" title="${esc(r.vendor_id)} · ${esc(r.vendor_name)}"><span class="vid">${esc(r.vendor_id)}</span> ${esc(r.vendor_name)}</td>
+      <td><span class="ws ${esc(r.watch_status)}" title="${esc(why)}">${esc(name)}</span></td>
       <td class="num">${esc(r.tenders_flagged)}</td><td class="num">${esc(r.freeze_findings)}</td>
-      <td class="num">${esc(r.auditor_confirmed)}/${esc(r.auditor_dismissed)}</td><td class="num">${esc(risk)}</td></tr>`;
+      <td class="num">${esc(r.auditor_confirmed)} / ${esc(r.auditor_dismissed)}</td><td class="num">${esc(risk)}</td></tr>`;
   }).join("");
 }
 
 function setConnection(ok, st) {
   const dot = $("dot"), label = $("status");
-  if (!ok) { dot.className = "dot down"; label.textContent = "reconnecting…"; label.title = ""; return; }
+  if (!ok) { dot.className = "dot down"; label.textContent = "Reconnecting…"; label.title = ""; return; }
   st = st || {};
   const live = st.kafka === "live";
   const err = st.error ? String(st.error) : "";
   dot.className = "dot" + (live ? " live" : "");
-  label.textContent = live ? (err ? "live · " + err.slice(0, 60) : "live")
+  label.textContent = live ? (err ? "Live · " + err.slice(0, 60) : "Live on Confluent Cloud")
     : st.kafka === "off" ? "Kafka not configured"
-    : st.kafka === "error" ? "Kafka unreachable · retrying" : "connecting…";
+    : st.kafka === "error" ? "Kafka unreachable · retrying" : "Connecting…";
   label.title = err || (st.kafka_ms != null ? `Last Kafka sync: ${st.kafka_ms} ms` : "");
 }
 
 function setInject(enabled) {
+  if (injectEnabled === enabled) return;
   injectEnabled = enabled;
-  for (const id of ["inject-cartel", "inject-outlier"]) {
-    const b = $(id);
-    b.disabled = !enabled;
-    b.title = enabled ? b.dataset.hint : INJECT_OFF;
-  }
+  for (const id of ["inject-cartel", "inject-outlier"]) $(id).disabled = !enabled;
+  $("try-note").innerHTML = enabled ? TRY_ON : esc(TRY_OFF);
 }
 
 function render(s) {
   const st = s.status || {};
   setConnection(true, st);
   setInject(!!st.generator_control);
-  if (changed("kpis", s.kpis)) renderKpis(s.kpis);
+  // Flagged tenders on the board can outnumber recent risk signals (cases outlive the signal tail).
+  const flow = Object.assign({}, s.kpis, {flagged: Math.max((s.kpis || {}).signals || 0, (s.cases || []).length)});
+  if (changed("kpis", flow)) renderFlow(flow);
   if (changed("cases", s.cases)) renderCases(s.cases || []);
   if (changed("bids", s.bids)) renderBids(s.bids || []);
   renderWatchlist(s.watchlist, st);
@@ -300,35 +573,46 @@ function storeToken(value) {
   catch (e) { /* storage blocked: the token lives for this page only */ }
 }
 let actionToken = loadToken();
+const tokenField = $("token");
+tokenField.value = actionToken;
+tokenField.addEventListener("input", () => {
+  actionToken = tokenField.value.trim();
+  storeToken(actionToken);
+  tokenField.classList.remove("need");
+});
 
-// POST an action; on 401 ask once for the action token, remember it and retry once.
+// POST an action, sending the auditor token when one is set. A 401 points at the token field;
+// prompt() dialogs are not supported in some embedded browsers.
 async function act(url, payload) {
-  const send = () => fetch(url, {
+  const res = await fetch(url, {
     method: "POST",
     headers: Object.assign({"Content-Type": "application/json"}, actionToken ? {"X-Action-Token": actionToken} : {}),
     body: JSON.stringify(payload || {}),
   });
-  let res = await send();
-  if (res.status === 401) {
-    const entered = window.prompt("This action needs the dashboard action token:");
-    if (entered && entered.trim()) {
-      actionToken = entered.trim();
-      storeToken(actionToken);
-      res = await send();
-      if (res.status === 401) { actionToken = ""; storeToken(""); }
-    }
-  }
   let out = {};
   try { out = await res.json(); } catch (e) { /* not JSON */ }
+  if (!out || typeof out !== "object") out = {};
+  if (res.status === 401) {
+    out.error = actionToken ? "That auditor token was not accepted: check the Auditor token field."
+      : "This needs the auditor token: paste it in the Auditor token field above the cards.";
+    tokenField.classList.add("need");
+    tokenField.scrollIntoView({block: "center", behavior: "smooth"});
+    tokenField.focus({preventScroll: true});
+  }
   return {ok: res.ok, status: res.status, out};
 }
 
 document.addEventListener("input", (e) => { if (e.target.dataset && e.target.dataset.note) drafts[e.target.dataset.note] = e.target.value; });
-document.addEventListener("toggle", (e) => {
-  const id = e.target.dataset ? e.target.dataset.evidence : undefined;
-  if (id === undefined) return;
-  if (e.target.open) openEvidence.add(id); else openEvidence.delete(id);
-}, true);  // toggle does not bubble: listen while it is captured
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-evidence-toggle]");
+  if (!btn) return;
+  const box = btn.closest(".evidence");
+  const open = !box.classList.contains("open");
+  box.classList.toggle("open", open);
+  if (open) openEvidence.add(btn.dataset.evidenceToggle); else openEvidence.delete(btn.dataset.evidenceToggle);
+  btn.setAttribute("aria-expanded", String(open));
+  btn.textContent = open ? "Show fewer" : `Show all ${box.querySelectorAll(".ev-item").length}`;
+});
 document.addEventListener("click", async (e) => {
   const btn = e.target.closest("[data-decide]");
   if (!btn) return;
@@ -336,21 +620,25 @@ document.addEventListener("click", async (e) => {
   btn.disabled = true;
   try {
     const r = await act("api/decision", {tender_id, decision: btn.dataset.decide, note: drafts[tender_id] || ""});
-    if (r.ok) { delete drafts[tender_id]; toast(`Decision on ${tender_id} published to Kafka`); refresh(); }
-    else toast(r.out.error || `Decision failed (HTTP ${r.status})`);
+    if (r.ok) { delete drafts[tender_id]; toast(`Ruling on ${tender_id} sent through Kafka. The agent will use it on the next similar case.`); refresh(); }
+    else toast(r.out.error || `Ruling failed (HTTP ${r.status})`);
   } catch (err) {
     toast("Network error: " + err.message);
   } finally {
     btn.disabled = false;
   }
 });
+const SCENARIO_TOAST = {
+  cartel: "Cartel sent. It joins the next free bidding round; a card appears when that round closes.",
+  outlier: "Cheap honest bid sent. It joins the next free bidding round; a card appears when that round closes.",
+};
 for (const s of ["cartel", "outlier"]) {
   const btn = $("inject-" + s);
   btn.addEventListener("click", async () => {
     btn.disabled = true;
     try {
       const r = await act("api/inject/" + s);
-      toast(r.ok ? `Injected ${s}: the generator picks it up; watch the next round close` : (r.out.error || `Inject failed (HTTP ${r.status})`));
+      toast(r.ok ? SCENARIO_TOAST[s] : (r.out.error || `Could not add the scenario (HTTP ${r.status})`));
     } catch (err) {
       toast("Network error: " + err.message);
     } finally {
@@ -359,7 +647,7 @@ for (const s of ["cartel", "outlier"]) {
   });
 }
 
-setInject(false);
+renderFlow({});
 refresh();
 </script>
 </body>

@@ -5,7 +5,7 @@
 **An AI watchdog that catches bid-rigging in government tenders *before* the contract is signed, built on Confluent Intelligence.**
 
 **Live:**
-- **Dashboard:** https://bidsentinel-zeta.vercel.app. It's read-only for visitors; posting decisions and injecting scenarios needs an action token.
+- **Dashboard:** https://bidsentinel-zeta.vercel.app. Anyone can watch it and press **Simulate** to plant a cartel or an honest low bid in the next round. Recording auditor decisions needs an action token.
 - **Agent tools:** the Streaming Agent's MCP endpoint runs on Vercel at `/mcp`, next to Confluent in AWS us-east-2. It's protected with a bearer token.
 
 ---
@@ -110,13 +110,13 @@ You need a Confluent Cloud account, Terraform, Python 3.11+ and the Vercel CLI. 
    make tf-apply
    ```
 
-5. **Start the bids** (the simulator also listens for the dashboard's Inject buttons through Kafka):
+5. **Start the bids** (the simulator also listens for the dashboard's Simulate buttons through Kafka):
 
    ```bash
    make generator
    ```
 
-   Open the Vercel dashboard and click **Inject cartel** or **Inject outlier**. The action token is `DASHBOARD_ACTION_TOKEN` in `.env`. Without Vercel, run `make mcp`, `make tunnel` and `make dashboard` locally instead.
+   Open the Vercel dashboard and click **Simulate a cartel** or **Simulate a cheap but honest bid**. No token is needed for that. It is throttled, and the generator plants at most one scenario of each kind per round (a repeat click waits for the next free round) and 30 an hour. Auditor decisions need the action token, `DASHBOARD_ACTION_TOKEN` in `.env`. Without Vercel, run `make mcp`, `make tunnel` and `make dashboard` locally instead.
 
 6. **Pause the Flink jobs when you're done** (stops billing):
 

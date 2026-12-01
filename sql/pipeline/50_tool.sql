@@ -1,7 +1,7 @@
 -- The MCP tools the agent may call. investigate_vendors bundles the four per-vendor lookups
 -- (profile, related vendors, bid history, auditor rulings) into one call for all vendors.
--- IF NOT EXISTS never changes an existing tool: on an environment created before
--- investigate_vendors existed, run ALTER TOOL bidsentinel_tools SET (...) once with this list.
+-- IF NOT EXISTS never changes an existing tool, so 49_drop_tool.sql drops it first: Terraform
+-- and `tools/flink.py pipeline` both run 49 before this file. No manual ALTER TOOL is needed.
 CREATE TOOL IF NOT EXISTS bidsentinel_tools
 USING CONNECTION `${mcp_connection}`
 WITH (

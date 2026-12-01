@@ -37,12 +37,15 @@ import re
 import sys
 import threading
 import time
+import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Annotated
 
 import anyio
 from mcp import types as mcp_types
 from mcp.server.fastmcp import FastMCP
+from pydantic import BeforeValidator
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
@@ -243,15 +246,18 @@ class LightningRulings:
 
     One stateless HTTP query, cached in-process for `ttl` seconds and shared by every vendor
     lookup, so it works in a serverless function where no Kafka consumer runs in the background.
+    A failed query is not retried for `retry_s` seconds: during an outage every tool call would
+    otherwise wait on it again (up to lightning.py's 15 s timeout) for nothing.
     """
 
     SQL = "SELECT * FROM auditor_decisions"
 
-    def __init__(self, ttl: float = 5.0) -> None:
-        self.ttl = ttl
+    def __init__(self, ttl: float = 5.0, retry_s: float = 30.0) -> None:
+        self.ttl, self.retry_s = ttl, retry_s
         self.lock = threading.Lock()
         self.rows: list[dict] | None = None
         self.fetched_at = 0.0
+        self.failed_at: float | None = None  # last failure of an outage still going on
 
     @staticmethod
     def enabled() -> bool:
@@ -260,24 +266,32 @@ class LightningRulings:
 
     def clear(self) -> None:
         with self.lock:
-            self.rows, self.fetched_at = None, 0.0
+            self.rows, self.fetched_at, self.failed_at = None, 0.0, None
 
     def fetch(self) -> list[dict] | None:
         """Latest ruling per tender, or None when the table is not configured or not readable."""
         if not self.enabled():
             return None
         with self.lock:
-            if self.rows is not None and time.monotonic() - self.fetched_at < self.ttl:
+            now = time.monotonic()
+            if self.rows is not None and now - self.fetched_at < self.ttl:
                 return self.rows
+            if self.failed_at is not None and now - self.failed_at < self.retry_s:
+                return None  # failed moments ago: answer from the Kafka store without waiting again
         try:
             raw, ms = lightning.LightningClient().query(self.SQL, max_rows=1000)
             rows = _latest_per_tender(_from_lightning(r) for r in raw)
         except Exception as e:  # not provisioned yet, network blip, bad key: fall back to the Kafka store
-            _log(f"auditor_decisions Lightning Table unavailable, using the Kafka feedback loop: {str(e)[:200]}")
+            with self.lock:
+                first, self.failed_at = self.failed_at is None, time.monotonic()
+            if first:  # once per outage, not once per tool call
+                _log(f"auditor_decisions Lightning Table unavailable, using the Kafka feedback loop "
+                     f"(next try in {self.retry_s:.0f} s): {str(e)[:200]}")
             return None
         with self.lock:
-            self.rows, self.fetched_at = rows, time.monotonic()
-        _log(f"auditor_decisions Lightning Table: {len(rows)} rulings in {ms} ms")
+            recovered = self.failed_at is not None
+            self.rows, self.fetched_at, self.failed_at = rows, time.monotonic(), None
+        _log(f"auditor_decisions Lightning Table{' is back' if recovered else ''}: {len(rows)} rulings in {ms} ms")
         return rows
 
 
@@ -335,8 +349,19 @@ def parse_vendor_ids(text: str) -> list[str]:
     return ids
 
 
+def _ids_text(value):
+    """A JSON array of IDs, which models often send for a plural parameter, as comma-separated text."""
+    if isinstance(value, (list, tuple)):
+        return ",".join(str(v) for v in value)
+    return value
+
+
+# Advertised to the agent as a plain string, as before; an array of IDs is accepted as well.
+VendorIds = Annotated[str, BeforeValidator(_ids_text)]
+
+
 @mcp.tool()
-def investigate_vendors(vendor_ids: str) -> dict:
+def investigate_vendors(vendor_ids: VendorIds) -> dict:
     """Everything known about several vendors, in ONE call. Call it first, once, with every
     vendor ID in the signal, instead of calling get_vendor_profile, find_related_vendors,
     get_bid_history and get_auditor_rulings for each vendor.
@@ -355,7 +380,7 @@ def investigate_vendors(vendor_ids: str) -> dict:
         vendor_ids: Comma-separated vendor IDs, for example "V-901,V-902,V-903".
     """
     _log(f"tool investigate_vendors({vendor_ids})")
-    ids = parse_vendor_ids(vendor_ids)
+    ids = parse_vendor_ids(_ids_text(vendor_ids))
     if not ids:
         raise ValueError(f"no vendor IDs in {vendor_ids!r}: pass them comma-separated, for example V-901,V-902")
     asked, skipped = ids[:MAX_VENDORS], ids[MAX_VENDORS:]
@@ -418,7 +443,17 @@ def send_alert(tender_id: str, action: str, risk_score: float, headline: str) ->
         r = requests.post(webhook, json={"text": text}, timeout=10)
         return {"delivered": r.ok, "channel": "slack", "status_code": r.status_code}
     except requests.RequestException as e:
-        return {"delivered": False, "channel": "slack", "error": str(e)}
+        # The message can quote the webhook URL, whose path is the secret. The tool result goes to the
+        # agent (so to the model provider and the agent_log topic): it gets the error type only.
+        _log(f"Slack alert not delivered: {_mask_url(str(e), webhook)}")
+        return {"delivered": False, "channel": "slack", "error": type(e).__name__}
+
+
+def _mask_url(text: str, url: str) -> str:
+    """text without the URL, or its path on its own (requests quotes only the path in most errors)."""
+    path = urllib.parse.urlsplit(url).path
+    text = text.replace(url, "<webhook>")
+    return text.replace(path, "/…") if len(path) > 1 else text
 
 
 # ------------------------------------------------------------- MCP over HTTP (stateless)

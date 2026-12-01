@@ -26,3 +26,6 @@ data/
 .vercel/
 .vercel
 .env*
+
+# Local Claude Code tooling (preview launch config)
+.claude/

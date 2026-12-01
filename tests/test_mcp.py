@@ -68,6 +68,29 @@ def test_investigate_vendors_reports_unknown_ids_inline():
     assert out["links_between_these_vendors"] == []
 
 
+def test_investigate_vendors_accepts_a_json_array():
+    out = m.investigate_vendors(["V-901", "v-903"])  # a direct call, as the HTTP test below does over MCP
+    assert out["vendor_ids"] == ["V-901", "V-903"] and out["links_between_these_vendors"]
+
+
+def test_send_alert_never_returns_or_logs_the_webhook_secret(monkeypatch, tmp_path, capsys):
+    import requests
+
+    secret = "T0001/B0002/abcdefSECRETxyz"
+
+    def refused(url, **kwargs):  # what requests raises when the connection fails: it quotes the URL path
+        raise requests.ConnectionError(f"HTTPSConnectionPool(host='hooks.slack.com', port=443): Max retries "
+                                       f"exceeded with url: /services/{secret} (Caused by NewConnectionError)")
+
+    monkeypatch.setenv("SLACK_WEBHOOK_URL", f"https://hooks.slack.com/services/{secret}")
+    monkeypatch.setattr(requests, "post", refused)
+    monkeypatch.setattr(m, "ALERT_LOG", tmp_path / "alerts.log")
+    out = m.send_alert("T1", "FREEZE_AWARD", 0.97, "cartel")
+    assert out == {"delivered": False, "channel": "slack", "error": "ConnectionError"}  # goes to the agent
+    err = capsys.readouterr().err
+    assert "Slack alert not delivered" in err and "Max retries" in err and "SECRET" not in err
+
+
 def test_investigate_vendors_matches_the_single_vendor_tools(monkeypatch):
     monkeypatch.setattr(m, "RULINGS", m.RulingStore())
     m.RULINGS.add({"tender_id": "T5", "decision": "DISMISSED", "vendor_ids": "V-012", "agent_action": "CLARIFY",
@@ -135,6 +158,21 @@ def test_rulings_fall_back_to_the_kafka_store_when_lightning_fails(fake_lightnin
                    "decided_at": "2026-12-01 08:00:00+00:00"})
     r = m.get_auditor_rulings("V-005")
     assert r["feedback_loop_connected"] is False and r["dismissed"] == 1 and calls
+
+
+def test_a_failing_lightning_table_is_not_asked_again_for_a_while(fake_lightning, monkeypatch, capsys):
+    calls, state = fake_lightning
+    state["fail"] = True
+    assert m.get_auditor_rulings("V-903")["feedback_loop_connected"] is False
+    m.investigate_vendors("V-901,V-903")
+    m.get_auditor_rulings("V-012")
+    assert len(calls) == 1  # one failed query; the next tool calls do not wait on it again
+    assert capsys.readouterr().err.count("Lightning Table unavailable") == 1  # logged once per outage
+    state["fail"] = False
+    monkeypatch.setattr(m.LIGHTNING_RULINGS, "retry_s", 0)  # the retry delay is over
+    r = m.get_auditor_rulings("V-903")
+    assert r["feedback_loop_connected"] is True and r["confirmed"] == 1 and len(calls) == 2
+    assert "Lightning Table is back" in capsys.readouterr().err
 
 
 def test_rulings_source_kafka_never_queries_lightning(fake_lightning, monkeypatch):
@@ -209,6 +247,15 @@ def test_http_investigate_vendors_returns_the_ring_links(client, monkeypatch):
     assert {"V-901", "V-902"} <= {r["vendor_id"] for r in v903["related"]["related_vendors"]}
     assert v901["bid_history"]["tenders_bid"] == 10
     assert v901["auditor_rulings"]["confirmed"] == v903["auditor_rulings"]["confirmed"] == 1
+
+
+def test_http_investigate_vendors_accepts_a_json_array(client):
+    result = call(client, "tools/call", {"name": "investigate_vendors",
+                                         "arguments": {"vendor_ids": ["V-901", "V-903"]}})["result"]
+    assert result["isError"] is False
+    assert json.loads(result["content"][0]["text"]) == json.loads(json.dumps(m.investigate_vendors("V-901,V-903")))
+    tools = {t["name"]: t for t in call(client, "tools/list")["result"]["tools"]}
+    assert tools["investigate_vendors"]["inputSchema"]["properties"]["vendor_ids"]["type"] == "string"  # as before
 
 
 def test_http_tool_failures_are_results_not_protocol_errors(client):
@@ -301,7 +348,9 @@ def test_vercel_config_never_uploads_secrets_but_ships_the_runtime_files():
     cfg = json.loads((ROOT / "vercel.json").read_text())
     fn = cfg["functions"]["api/index.py"]
     assert cfg["regions"] == ["cle1"] and fn["maxDuration"] == 60 and "schemas" not in fn["excludeFiles"]
-    assert cfg["rewrites"] == [{"source": "/(.*)", "destination": "/api/index"}]
+    # `routes` run before Vercel looks for a static file (`rewrites` run after it), so an uploaded
+    # source file such as /mcp_server.py reaches the function too instead of being served as is.
+    assert cfg["routes"] == [{"src": "/(.*)", "dest": "/api/index"}] and "rewrites" not in cfg
     assert (ROOT / ".python-version").read_text().strip() == "3.12"
 
 
@@ -322,8 +371,28 @@ def test_deploy_script_passes_only_runtime_variables_and_never_prints_values(tmp
 
     monkeypatch.setattr(dv.subprocess, "Popen", no_subprocess)
     monkeypatch.setattr(dv.subprocess, "run", no_subprocess)
-    assert dv.main(["--dry-run", "--env-file", str(env)]) == 0
+    assert dv.main(["--dry-run", "--allow-unauthenticated", "--env-file", str(env)]) == 0
     out = capsys.readouterr().out
     assert "-e KAFKA_API_SECRET=*** " in out and "-e FEEDBACK_LOOP=off" in out and "MCP_API_KEY" in out
     assert "s3cr3t" not in out and "key-123456" not in out and "flink-only" not in out
     assert dv.scrub("bad value s3cr3t-value-xyz", ["s3cr3t-value-xyz"]) == "bad value ***"
+
+
+def test_deploy_script_refuses_a_public_deployment_without_auth(tmp_path, capsys, monkeypatch):
+    def no_subprocess(*a, **k):
+        raise AssertionError("vercel must not run")
+
+    monkeypatch.setattr(dv.subprocess, "Popen", no_subprocess)
+    monkeypatch.setattr(dv.subprocess, "run", no_subprocess)
+    env = tmp_path / ".env"
+    env.write_text("KAFKA_API_KEY=key-123456\nMCP_API_KEY=mcp-token-abcdef\n")  # an .env from before the token
+    for argv in (["--env-file", str(env)], ["--dry-run", "--env-file", str(env)]):
+        assert dv.main(argv) == 2
+        captured = capsys.readouterr()
+        assert "DASHBOARD_ACTION_TOKEN" in captured.err and "--allow-unauthenticated" in captured.err
+        assert "no MCP_API_KEY" not in captured.err and "mcp-token-abcdef" not in captured.out + captured.err
+    env.write_text("KAFKA_API_KEY=key-123456\nMCP_API_KEY=mcp-token-abcdef\nDASHBOARD_ACTION_TOKEN=act-token-ghijkl\n")
+    assert dv.main(["--dry-run", "--env-file", str(env)]) == 0  # both set: no override needed
+    captured = capsys.readouterr()
+    assert "WARNING" not in captured.out and "-e DASHBOARD_ACTION_TOKEN=*** " in captured.out
+    assert "act-token-ghijkl" not in captured.out + captured.err

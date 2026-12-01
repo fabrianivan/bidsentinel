@@ -49,7 +49,7 @@ output "mcp_api_key" {
 }
 
 output "dashboard_action_token" {
-  description = "Token the dashboard's POST endpoints expect in the X-Action-Token header (also written to .env)."
+  description = "Token the dashboard expects in the X-Action-Token header to record auditor decisions (also written to .env)."
   value       = random_password.dashboard_action_token.result
   sensitive   = true
 }

@@ -381,7 +381,7 @@ Example tender from a live run: *PEMBANGUNAN JALAN LINTAS TENGAH PULAU LAUT (SIS
 - **Case board:** a card per signal. It shows a spinner while the agent investigates, then the verdict badge, risk meter, headline, collapsible evidence, the tools used, and the auditor's ruling or the decision buttons.
 - **Vendor watchlist (Lightning Table):** live rows of `vendor_risk_state`, read through the Lightning Table SQL API every 5 s, with the query latency.
 - **Live bids:** bids at 97% of the estimate or more, and those in the final 15 s, are highlighted; low bids are amber.
-- **Inject cartel / Inject outlier:** these trigger scenarios through the generator's control port (`GENERATOR_CONTROL_PORT`).
+- **Simulate a cartel / Simulate a cheap but honest bid:** each publishes a command to the `sim_commands` topic, and the generator plants the scenario in the next round. The buttons are open to anyone, throttled per scenario (429 + `Retry-After`); the generator plants at most one scenario of each kind per round (a repeat waits for the next free round, up to 3 ahead) and 30 per hour.
 
 | Endpoint | Method | Purpose |
 |---|---|---|
@@ -401,16 +401,17 @@ The MCP tool server and the dashboard run as **one Vercel Python function**
 | Path | Serves |
 |---|---|
 | `/mcp` | the agent's tools: stateless MCP over streamable HTTP (JSON responses), bearer-token protected |
-| `/` | the dashboard (read-only for anyone) |
+| `/` | the dashboard: anyone can watch and press Simulate; auditor decisions need the token |
 | `/api/state` | dashboard data: tails the Kafka topics on demand and reads the Lightning Table |
-| `/api/decision`, `/api/inject/{scenario}` | auditor decisions and scenario injection; require `X-Action-Token` |
+| `/api/decision` | auditor decisions; requires `X-Action-Token` |
+| `/api/inject/{scenario}` | the Simulate buttons; open to anyone, throttled per scenario (429 + `Retry-After`); the generator plants at most one scenario of each kind per round (a repeat waits for the next free round, up to 3 ahead) and 30 per hour |
 
 Why it matters:
 
 - **A stable endpoint.** The Confluent MCP connection points at the Vercel URL once. A laptop restart no longer breaks the agent, and there is no tunnel to rotate.
 - **Faster investigations.** Tools answer from the same region as Confluent instead of crossing to a laptop. The new `investigate_vendors` tool returns profiles, links, bid history and rulings for every vendor in one call, so the agent needs far fewer model turns.
 - **Serverless by design.** No background threads and no ASGI lifespan. The dashboard tails Kafka on each request, and the MCP server reads auditor rulings from the `auditor_decisions` Lightning Table.
-- **Remote control through Kafka.** The dashboard's Inject buttons publish to the `sim_commands` topic, and the generator, wherever it runs, consumes it.
+- **Remote control through Kafka.** The dashboard's Simulate buttons publish to the `sim_commands` topic, and the generator, wherever it runs, consumes it.
 
 Deploy (after `terraform apply`, which writes `.env`):
 
@@ -422,8 +423,9 @@ vercel login
 python tools/deploy_vercel.py
 ```
 
-The script passes only the runtime variables the function needs (`-e KEY=…`, never printed). Then point the
-agent at it, in `terraform/terraform.tfvars`:
+The script passes only the runtime variables the function needs (`-e KEY=…`, never printed). The URL is
+public, so it refuses to deploy unless `.env` sets `MCP_API_KEY` and `DASHBOARD_ACTION_TOKEN` (`terraform apply`
+writes both; `--allow-unauthenticated` overrides). Then point the agent at it, in `terraform/terraform.tfvars`:
 
 ```
 mcp_endpoint = "https://<your-project>.vercel.app/mcp"
@@ -597,7 +599,7 @@ Deletes the whole environment, including the Flink-created tables.
    make dashboard
    ```
 
-   Open http://127.0.0.1:8080 and click **Inject cartel**.
+   Open http://127.0.0.1:8080 and click **Simulate a cartel**.
 
 8. **Pause when you're done**
 
@@ -652,11 +654,11 @@ For a workshop environment you already have:
 ## 13. Demo script (3 minutes)
 
 1. **Calm.** Open the dashboard: bids stream in, tenders open and close, and the case board is empty. Normal traffic raises no flags.
-2. **Cartel.** Click *Inject cartel*. In the last 15 seconds of the round, three road contractors bid 97.6, 98.6 and 99.2% of the estimate. They're highlighted red in the bid ticker.
+2. **Cartel.** Click *Simulate a cartel*. In the last 15 seconds of the round, three road contractors bid 97.6, 98.6 and 99.2% of the estimate. They're highlighted red in the bid ticker.
 3. **Detect.** The round closes and a card appears with 5 flags and *Agent investigating…*.
 4. **Investigate.** Show the MCP server console as the calls arrive: the registry shows Summit Infra was registered 12 days ago at the same address as Apex Roadworks; its director previously ran Greyline Contracting, debarred for bid-rigging in 2025; Apex and Meridian bid together on all 10 of their past tenders and took turns winning.
 5. **Act.** **FREEZE_AWARD**, risk 0.98, with cited evidence; the alert fires.
-6. **Precision.** Click *Inject outlier*. A 52% bid is flagged, but the agent only asks for a price breakdown (CLARIFY): the bidder is the manufacturer, and case AC-2025-007 shows the same pattern with no wrongdoing.
+6. **Precision.** Click *Simulate a cheap but honest bid*. A 52% bid is flagged, but the agent only asks for a price breakdown (CLARIFY): the bidder is the manufacturer, and case AC-2025-007 shows the same pattern with no wrongdoing.
 7. **Learn.** Confirm the cartel and dismiss the outlier with a note. The rulings go to Kafka and the MCP server logs them, so the next investigation of these vendors takes them into account. Auditor agreement updates.
 
 **Closing line:** "Audits find this months after the money is spent. BidSentinel flagged it about two
@@ -740,7 +742,7 @@ Pause the pipeline between demos, and run `make tf-destroy` when the hackathon i
 | Terraform 403 right after the role bindings | RBAC still propagating: run `terraform apply` again. |
 | CTAS fails with "table already exists" | See 10.7. |
 | `action` empty in `case_board` | The model didn't return JSON. Inspect `cases.response` and tighten the prompt. |
-| Inject buttons disabled | Set `GENERATOR_CONTROL_PORT` and start the generator with `--control-port` (`make generator` does). |
+| Simulate buttons disabled | The dashboard cannot see the `sim_commands` topic: run `terraform apply` (it creates the topic), and keep `make generator` running to plant the scenarios. |
 
 ## 19. Verification status, limitations and roadmap
 
