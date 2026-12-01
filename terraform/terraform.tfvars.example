@@ -1,0 +1,16 @@
+# Copy to terraform.tfvars (git-ignored) and adjust.
+# Credentials: prefer the CONFLUENT_CLOUD_API_KEY / CONFLUENT_CLOUD_API_SECRET env vars.
+
+name               = "bidsentinel"
+cloud              = "AWS"
+region             = "us-east-2"
+kafka_cluster_type = "basic"
+flink_max_cfu      = 10
+llm_model          = "anthropic.claude-sonnet-4-6"
+round_seconds      = 60
+
+# Stage 2: set once mcp_server.py is reachable, e.g. via `cloudflared tunnel --url http://localhost:8000`
+# mcp_endpoint = "https://<tunnel-host>/mcp"
+
+# Set to false to stop the long-running Flink jobs (and their CFU billing); true resumes them.
+pipeline_running = true

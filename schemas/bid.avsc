@@ -1,0 +1,62 @@
+{
+  "type": "record",
+  "name": "Bid",
+  "namespace": "bidsentinel",
+  "fields": [
+    {
+      "name": "bid_id",
+      "type": "string"
+    },
+    {
+      "name": "tender_id",
+      "type": "string"
+    },
+    {
+      "name": "category",
+      "type": "string"
+    },
+    {
+      "name": "vendor_id",
+      "type": "string"
+    },
+    {
+      "name": "vendor_name",
+      "type": "string"
+    },
+    {
+      "name": "director_id",
+      "type": "string"
+    },
+    {
+      "name": "submitter_ip",
+      "type": "string"
+    },
+    {
+      "name": "vendor_age_days",
+      "type": "int"
+    },
+    {
+      "name": "owner_estimate",
+      "type": "double"
+    },
+    {
+      "name": "amount",
+      "type": "double"
+    },
+    {
+      "name": "currency",
+      "type": "string"
+    },
+    {
+      "name": "seconds_before_close",
+      "type": "int"
+    },
+    {
+      "name": "submitted_at",
+      "type": {
+        "type": "long",
+        "logicalType": "timestamp-millis"
+      }
+    }
+  ]
+}

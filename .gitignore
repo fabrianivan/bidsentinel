@@ -4,3 +4,12 @@ __pycache__/
 *.pyc
 alerts.log
 .DS_Store
+commands.txt
+
+# Terraform
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/terraform.tfvars
+terraform/crash.log
+.pytest_cache/

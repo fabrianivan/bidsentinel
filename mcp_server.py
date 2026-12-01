@@ -2,18 +2,21 @@
 """BidSentinel MCP server: the tools the Streaming Agent calls.
 
 It plays the external systems an investigator would use: the company registry,
-the bid archive, the audit case library and the alerting channel. The data comes
+the bid archive, the audit case library, the auditors' past rulings (read live from
+the `auditor_decisions` Kafka topic) and the alerting channel. The data comes
 from sentinel_data.py, so it matches the vendors in the bid stream.
 
 Run:
     python mcp_server.py                     # http://127.0.0.1:8000/mcp (streamable HTTP)
     ngrok http 8000                          # or: cloudflared tunnel --url http://localhost:8000
-Then put https://<tunnel-host>/mcp in the CREATE CONNECTION statement in sql/02_agent.sql.
+Then set mcp_endpoint = "https://<tunnel-host>/mcp" in Terraform (or MCP_ENDPOINT for tools/flink.py).
 
 Environment (all optional):
     PORT               default 8000
     MCP_API_KEY        if set, requests must send it as "Authorization: Bearer <key>" or "X-API-Key: <key>"
     SLACK_WEBHOOK_URL  if set, send_alert posts to this Slack incoming webhook
+    FEEDBACK_LOOP      "off" disables reading auditor_decisions from Kafka (default on when
+                       Kafka settings are present in .env)
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -114,6 +118,89 @@ def search_past_cases(query: str) -> dict:
                                                                   "note": "no similar past cases"}
 
 
+class RulingStore:
+    """Auditor decisions from the `auditor_decisions` topic, kept in memory.
+
+    The dashboard publishes a decision whenever an auditor confirms or dismisses a
+    finding. Reading them back here closes the loop: the agent sees how humans ruled
+    on earlier findings about the same vendors. Without Kafka settings it stays empty.
+    """
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.rulings: dict[str, dict] = {}  # tender_id -> latest decision
+        self.connected = False
+
+    def add(self, record: dict) -> None:
+        with self.lock:
+            self.rulings[record["tender_id"]] = record
+
+    def for_vendor(self, vendor_id: str) -> list[dict]:
+        with self.lock:
+            rows = [r for r in self.rulings.values() if vendor_id in (r.get("vendor_ids") or "").split(",")]
+        return sorted(rows, key=lambda r: str(r.get("decided_at")), reverse=True)
+
+    def start(self) -> None:
+        if os.environ.get("FEEDBACK_LOOP", "on").lower() == "off":
+            return
+        import kafka_config as kc
+        if not kc.kafka_configured():
+            _log("feedback loop off: no Kafka settings in .env")
+            return
+        threading.Thread(target=self._consume, args=(kc,), daemon=True).start()
+
+    def _consume(self, kc) -> None:
+        from confluent_kafka import Consumer
+        from confluent_kafka.schema_registry.avro import AvroDeserializer
+        from confluent_kafka.serialization import MessageField, SerializationContext
+
+        try:
+            deser = AvroDeserializer(kc.schema_registry())
+            consumer = Consumer({**kc.kafka_conf(), "group.id": f"bidsentinel-mcp-{os.getpid()}",
+                                 "auto.offset.reset": "earliest", "enable.auto.commit": False,
+                                 "topic.metadata.refresh.interval.ms": 10000})
+            consumer.subscribe(["^auditor_decisions$"])
+            self.connected = True
+            _log("feedback loop on: reading auditor_decisions")
+            while True:
+                msg = consumer.poll(1.0)
+                if msg is None or msg.error():
+                    continue
+                value = deser(msg.value(), SerializationContext(msg.topic(), MessageField.VALUE))
+                if value:
+                    value["decided_at"] = str(value.get("decided_at"))
+                    self.add(value)
+                    _log(f"auditor ruling: {value['decision']} on {value['tender_id']}")
+        except Exception as e:  # never take the tool server down because of the feedback loop
+            self.connected = False
+            _log(f"feedback loop stopped: {e}")
+
+
+RULINGS = RulingStore()
+
+
+@mcp.tool()
+def get_auditor_rulings(vendor_id: str) -> dict:
+    """How human auditors ruled on earlier BidSentinel findings that involved this vendor:
+    whether they CONFIRMED or DISMISSED the agent's recommendation, and their notes.
+    Use it to calibrate: repeated dismissals mean the pattern is probably benign for this
+    vendor; confirmations strengthen the case.
+
+    Args:
+        vendor_id: Vendor ID, for example "V-012".
+    """
+    _log(f"tool get_auditor_rulings({vendor_id})")
+    rows = RULINGS.for_vendor(vendor_id.strip())
+    return {
+        "vendor_id": vendor_id,
+        "feedback_loop_connected": RULINGS.connected,
+        "confirmed": sum(1 for r in rows if r.get("decision") == "CONFIRMED"),
+        "dismissed": sum(1 for r in rows if r.get("decision") == "DISMISSED"),
+        "rulings": [{k: r.get(k) for k in ("tender_id", "decision", "agent_action", "agent_risk_score", "flags",
+                                           "note", "decided_at")} for r in rows[:10]],
+    }
+
+
 @mcp.tool()
 def send_alert(tender_id: str, action: str, risk_score: float, headline: str) -> dict:
     """Notify the procurement audit team. Call only when the action is FREEZE_AWARD.
@@ -167,6 +254,7 @@ def main() -> None:
     key = os.environ.get("MCP_API_KEY")
     if key:
         app = ApiKeyMiddleware(app, key)
+    RULINGS.start()
     _log(f"BidSentinel MCP server on http://127.0.0.1:{port}/mcp "
          f"({'API key required' if key else 'no API key: anyone with the tunnel URL can call it'})")
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")

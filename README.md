@@ -1,128 +1,657 @@
 # BidSentinel
 
-A live watchdog for public tenders, built on Confluent Cloud. BidSentinel watches every bid
-on every open tender. Flink SQL rules flag tenders that look rigged, and a Streaming Agent
-investigates each flag with MCP tools. When the evidence is strong, it recommends freezing
-the award and alerts the audit team, before the contract is signed.
+[![ci](https://github.com/fabrianivan/bidsentinel/actions/workflows/ci.yml/badge.svg)](https://github.com/fabrianivan/bidsentinel/actions/workflows/ci.yml)
 
+**A real-time watchdog for public procurement, built on Confluent Cloud.**
+BidSentinel watches every bid on every open tender. Flink SQL rules flag tenders that look
+rigged, and a Streaming Agent investigates each flag by calling tools over MCP. When the
+evidence is strong, it recommends freezing the award and alerts the audit team before the
+contract is signed. Auditors confirm or dismiss each finding on a live dashboard, and their
+rulings flow back through Kafka into the agent's next investigation.
+
+Everything (environment, Kafka, Schema Registry, Flink, identities, keys, topics, schemas
+and every Flink statement) is provisioned with **Terraform**.
+
+> All agencies, companies and people in the data are fictional.
+
+---
+
+## Contents
+
+1. [Why](#1-why)
+2. [How it works: detect, investigate, act, learn](#2-how-it-works-detect-investigate-act-learn)
+3. [Results on Confluent Cloud](#3-results-on-confluent-cloud)
+4. [Architecture](#4-architecture)
+5. [Data model](#5-data-model)
+6. [Stream processing with Flink SQL](#6-stream-processing-with-flink-sql)
+7. [The agent](#7-the-agent)
+8. [Human in the loop](#8-human-in-the-loop)
+9. [Dashboard](#9-dashboard)
+10. [Infrastructure as code (Terraform)](#10-infrastructure-as-code-terraform)
+11. [Quick start with Terraform](#11-quick-start-with-terraform)
+12. [Alternative: an existing environment, without Terraform](#12-alternative-an-existing-environment-without-terraform)
+13. [Demo script](#13-demo-script)
+14. [Testing and CI](#14-testing-and-ci)
+15. [Configuration reference](#15-configuration-reference)
+16. [Security](#16-security)
+17. [Cost](#17-cost)
+18. [Troubleshooting](#18-troubleshooting)
+19. [Verification status, limitations and roadmap](#19-verification-status-limitations-and-roadmap)
+20. [Repository layout](#20-repository-layout)
+
+---
+
+## 1. Why
+
+Bid-rigging (bidders secretly agreeing who wins and at what price) is usually found by
+auditors months after the money is spent. By then the contract is signed and the money
+is hard to recover. The tell-tale signs are visible *while the tender is open*:
+
+- bidders who share a director, an address or a network,
+- bids that all sit just under the owner's estimate,
+- a burst of bids in the final seconds,
+- a "cover bidder" registered days before the deadline.
+
+BidSentinel checks those signals continuously and puts an evidence-backed case in front
+of a human **before the award**.
+
+## 2. How it works: detect, investigate, act, learn
+
+| Step | Where | What happens |
+|---|---|---|
+| **Detect** | Flink SQL | Per-tender statistics are computed for each bidding round and six red-flag rules applied. Only tenders that raise a flag become a `risk_signal`. The rules are cheap and deliberately noisy. |
+| **Investigate** | Streaming Agent (managed Claude) | For each signal, the agent queries the company registry, finds hidden links between vendors, reads their bid history, looks up similar past audit cases, and checks how auditors ruled on these vendors before. |
+| **Act** | Agent → MCP `send_alert` | It decides `PROCEED`, `CLARIFY` or `FREEZE_AWARD` with a risk score, a headline and cited evidence. A freeze triggers an alert in Slack or the console. |
+| **Learn** | Dashboard → Kafka → MCP | An auditor confirms or dismisses the finding. The ruling goes to `auditor_decisions`, the MCP server reads it, and the agent sees it via `get_auditor_rulings` next time those vendors appear. |
+
+## 3. Results on Confluent Cloud
+
+Run end to end on Confluent Cloud (AWS `us-east-2`) with Claude Sonnet 4.6 through Managed
+Model Inference:
+
+| Scenario | Rules flagged | Agent decided | Auditor |
+|---|---|---|---|
+| **Cartel**: 3 linked road contractors bid 97.6–99.2% of the estimate in the last 15 s | `SHARED_DIRECTOR, SHARED_IP, ESTIMATE_HUGGING, LATE_BURST, NEW_VENDOR` | **FREEZE_AWARD**, risk 0.98, alert sent | Confirmed |
+| **Outlier**: an honest manufacturer bids 52% of the estimate | `ABNORMALLY_LOW_BID` | **CLARIFY**, risk 0.15, no alert | Dismissed after a price breakdown |
+| Normal traffic | none | not invoked | n/a |
+
+For the cartel, the agent called `get_vendor_profile` (×3), `find_related_vendors` (×3),
+`get_bid_history` (×2) and `search_past_cases`, then `send_alert`. Its headline was:
+
+> All three bidders are covertly linked via shared director, shared address, shared IP, and
+> a debarred predecessor company: classic bid-rotation cartel confirmed in prior case AC-2024-031.
+
+Once the agent was running, its investigation took about 30 seconds (from the first tool call
+to the alert). Expect roughly a minute from a round closing to the alert: the window closes on
+the next round's first bid, and then the agent runs. Auditor rulings published from the dashboard reached the MCP server within seconds, and
+`get_auditor_rulings` returned them per vendor. Section 19 lists exactly what has and hasn't
+been verified.
+
+## 4. Architecture
+
+```mermaid
+flowchart LR
+  subgraph laptop["Your machine"]
+    GEN["bid_generator.py<br/>e-procurement simulator"]
+    MCP["mcp_server.py<br/>registry · bid history · cases<br/>auditor rulings · alerts"]
+    DASH["dashboard/app.py<br/>live board + auditor decisions"]
+  end
+
+  subgraph cc["Confluent Cloud (Terraform)"]
+    T[("tenders")]
+    B[("bids")]
+    subgraph flink["Flink SQL (compute pool)"]
+      S10["10 tender_round_stats<br/>tumbling window per round"]
+      S20["20 risk_signals<br/>red-flag rules + join"]
+      S80["80 AI_RUN_AGENT<br/>bid_investigator"]
+    end
+    RS[("risk_signals")]
+    C[("cases")]
+    AL[("agent_log")]
+    AD[("auditor_decisions")]
+    LLM["Managed model<br/>Claude Sonnet 4.6"]
+  end
+
+  GEN -- Avro --> T & B
+  B --> S10 --> S20
+  T --> S20
+  S20 --> RS --> S80
+  S80 <-->|"reasoning"| LLM
+  S80 <-->|"MCP tool calls<br/>(HTTPS tunnel, bearer token)"| MCP
+  S80 --> C
+  S80 --> AL
+  T & B & RS & C --> DASH
+  DASH -- "CONFIRMED / DISMISSED" --> AD
+  AD --> MCP
+  DASH -. "inject scenario" .-> GEN
 ```
-bid_generator.py ──► tenders, bids                         (Kafka, Avro + Schema Registry)
-                         │
-             sql/01_rules.sql  per-tender window stats + red-flag rules
-                         ▼
-                    risk_signals
-                         │
-             sql/02_agent.sql  AI_RUN_AGENT('bid_investigator')
-                         │        └── MCP tools (mcp_server.py): company registry,
-                         ▼            bid history, past audit cases, send_alert
-                       cases  ──► case_board view, Slack / console alert
+
+| Component | Tech | Responsibility |
+|---|---|---|
+| `bid_generator.py` | Python, `confluent-kafka`, Avro | Simulates tender rounds aligned to the wall clock, with honest bids. Injects scenarios on demand (keyboard, a pipe, or `POST /inject/<scenario>` on its control port). |
+| Flink statements | Confluent Cloud Flink SQL | Window statistics, rules, the agent job, the case board view. |
+| `bid_investigator` | Streaming Agent (`CREATE AGENT`) | Investigates each signal with up to 14 tool-calling iterations. |
+| `mcp_server.py` | MCP streamable HTTP (`mcp` 1.x) | The external systems an investigator uses. Bearer-token protected. Reads auditor rulings from Kafka. |
+| `dashboard/app.py` | Starlette, server-sent events | Live KPIs, case cards, bid ticker. Publishes auditor decisions. Proxies scenario injection. |
+| `terraform/` | Confluent provider 2.96 | The entire cloud side, as code. |
+| `tools/flink.py` | Flink REST API | Runs the same SQL without Terraform, reads results, rotates the MCP endpoint. |
+
+### One cartel case, end to end
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant G as Generator
+  participant K as Kafka
+  participant F as Flink rules
+  participant A as Agent (Claude)
+  participant M as MCP server
+  participant D as Dashboard
+  participant H as Auditor
+
+  G->>K: road tender T-4 opens
+  G->>K: 3 bids at 97.6 / 98.6 / 99.2 % in the last 15 s
+  G->>K: next round's first bid (moves the watermark past the window end)
+  K->>F: window for the round closes
+  F->>K: risk_signal T-4 · 5 flags
+  K->>A: AI_RUN_AGENT(signal_summary)
+  A->>M: get_vendor_profile ×3, find_related_vendors ×3
+  M-->>A: shared address, shared IP, director's debarred former company
+  A->>M: get_bid_history, search_past_cases, get_auditor_rulings
+  M-->>A: 10/10 co-bids with rotating winners · case AC-2024-031
+  A->>M: send_alert(FREEZE_AWARD, 0.98)
+  A->>K: cases row (JSON finding)
+  K->>D: case card appears
+  H->>D: Confirm
+  D->>K: auditor_decisions
+  K->>M: ruling stored, available to the next investigation
 ```
 
-All agencies, companies and people in the data are fictional.
+## 5. Data model
 
-## Files
+### Topics
 
-| File | What it does |
+| Topic | Written by | Read by | Format | Partitions | Retention |
+|---|---|---|---|---|---|
+| `tenders` | generator | Flink (rules join), dashboard | Avro, `schemas/tender.avsc` | 1 | 7 days |
+| `bids` | generator | Flink (window), dashboard | Avro, `schemas/bid.avsc` | 1 | 7 days |
+| `tender_round_stats` | Flink `10` | Flink `20` | Avro (Flink-registered) | default | default |
+| `risk_signals` | Flink `20` | Flink `80`, dashboard | Avro (Flink-registered) | default | default |
+| `cases` | Flink `80` | dashboard, `case_board` view | Avro (Flink-registered) | default | default |
+| `agent_log` | Agent runtime | you (debugging, demo) | Avro, schema fixed by Confluent | default | default |
+| `auditor_decisions` | dashboard | MCP server, dashboard | Avro, `schemas/auditor_decision.avsc` | 1 | forever (audit trail) |
+
+**Why one partition for the inputs?** Flink's watermark is the minimum across a source's
+partitions. With several partitions and low traffic, idle partitions would hold the watermark
+back until Confluent's idleness timeout (5 minutes), so a round's window would close minutes
+late.
+
+### Schemas
+
+The three `.avsc` files in `schemas/` are the single source of truth. Terraform registers
+them (`confluent_schema`), the generator serializes with them, and Flink infers the
+`tenders` and `bids` tables from them.
+
+`bid` carries a snapshot of the bidder's registry data (`director_id`, `submitter_ip`,
+`vendor_age_days`), as an e-procurement platform would record at submission time. The
+rules can then run on the bid stream alone, without joining a slowly changing vendors table,
+which can stall event-time joins. The full registry stays outside Kafka, in the MCP server,
+where the agent has to dig for the deeper evidence.
+
+## 6. Stream processing with Flink SQL
+
+Every statement is one file in [`sql/pipeline/`](sql/pipeline). Terraform and `tools/flink.py`
+render the same files with the same `${variable}` placeholders.
+
+| File | Statement | Kind | Runs continuously | Purpose |
+|---|---|---|---|---|
+| `10_tender_round_stats.sql` | `CREATE TABLE … AS` | CTAS | yes | Tumbling window = one round; per-tender counts, distinct directors/IPs, min/max bid, late bids, new vendors |
+| `20_risk_signals.sql` | `CREATE TABLE … AS` | CTAS | yes | Joins `tenders`, applies the rules, keeps flagged tenders, builds `signal_summary` (the agent's prompt) |
+| `30_model.sql` | `CREATE MODEL` | DDL | no | Managed Claude via `provider = 'confluent'` (no LLM keys) |
+| `39_drop_mcp_connection.sql` | `DROP CONNECTION IF EXISTS` | DDL | no | Part of endpoint rotation (see 10.5) |
+| `40_mcp_connection.sql` | `CREATE CONNECTION` | DDL | no | `mcp_server` type, streamable HTTP, bearer token |
+| `50_tool.sql` | `CREATE TOOL` | DDL | no | Allows the 6 MCP tools |
+| `60_agent.sql` | `CREATE AGENT` | DDL | no | Prompt, model, tools, `max_iterations = 14` |
+| `70_agent_log.sql` | `CREATE TABLE` | DDL | no | System log table for every model message and tool call |
+| `75_cases_table.sql` | `CREATE TABLE` | DDL | no | Explicit sink, so the agent job can be replaced without losing data |
+| `80_cases.sql` | `INSERT INTO … AI_RUN_AGENT` | DML | yes | The agent job; reads `risk_signals` from the latest offset |
+| `90_case_board.sql` | `CREATE VIEW` | DDL | no | Extracts `action`, `risk_score`, `headline` with `REGEXP_EXTRACT` (robust to markdown-wrapped JSON) |
+
+### Red-flag rules (`20_risk_signals.sql`)
+
+| Flag | Rule, per tender per round | Signals |
+|---|---|---|
+| `SHARED_DIRECTOR` | fewer distinct directors than bidders | common control |
+| `SHARED_IP` | fewer distinct submitter IPs than bidders | bids prepared by one party |
+| `ESTIMATE_HUGGING` | ≥ 3 bidders and every bid ≥ 97% of the owner estimate | no real competition |
+| `LATE_BURST` | more than half of the bids in the final 15 s | coordination at the deadline |
+| `NEW_VENDOR` | a bidder registered < 30 days ago | shell or cover bidder |
+| `ABNORMALLY_LOW_BID` | a bid < 60% of the owner estimate | under-pricing risk (often benign) |
+
+### Time and windows
+
+- **Rounds** are aligned to the wall clock (`epoch // round_seconds`), exactly like Flink's
+  tumbling windows. So one window holds one round, and a tender never spans two windows.
+- **Watermarks** use Confluent's default strategy on `$rowtime` (the Kafka timestamp, set to
+  the bid's submission time): 180 ms of out-of-orderness tolerance, no warm-up.
+- **A window closes when a later bid arrives.** The generator's steady normal traffic is what
+  moves the watermark forward, so keep it running during demos.
+- The interval is written `INTERVAL '${round_seconds}' SECOND(4)`. With plain `SECOND`, the
+  default precision of 2 digits makes Confluent reject rounds over 99 s.
+
+## 7. The agent
+
+**Model:** `anthropic.claude-sonnet-4-6` through **Managed Model Inference**. Confluent runs
+it on Amazon Bedrock in the compute pool's region, so there are no LLM keys to manage. Change
+`llm_model` to use another model from `SHOW MODELS;` (for example Opus 4.8 or Haiku 4.5;
+GPT-5.4 on Azure; Gemini on Google Cloud).
+
+**Tools** (served by `mcp_server.py`, allowed in `50_tool.sql`):
+
+| Tool | Returns | Why the agent needs it |
+|---|---|---|
+| `get_vendor_profile(vendor_id)` | name, director, address, registration date, blacklist status, notes | facts about each bidder |
+| `find_related_vendors(vendor_id)` | vendors sharing a director, address or IP; the director's former companies | hidden links the bid stream can't show |
+| `get_bid_history(vendor_id)` | tenders bid/won, average bid %, most frequent co-bidders, recent tenders | bid rotation |
+| `search_past_cases(query)` | closed audit cases and outcomes | precedent, including benign ones |
+| `get_auditor_rulings(vendor_id)` | how auditors ruled on earlier findings about this vendor | calibration from human feedback |
+| `send_alert(tender_id, action, risk_score, headline)` | delivery status | Slack or console alert, FREEZE_AWARD only |
+
+**Decision policy** (`60_agent.sql`):
+- `PROCEED`: no credible concern.
+- `CLARIFY`: ask bidders for justification before the award. This is the default for an abnormally low bid without other evidence.
+- `FREEZE_AWARD`: strong evidence of collusion or an ineligible bidder. Only this action calls `send_alert`, exactly once.
+
+The agent may cite only facts returned by tools or stated in the signal.
+
+**Output contract:** one JSON object.
+
+```json
+{"tender_id": "T35293-4", "action": "FREEZE_AWARD", "risk_score": 0.98,
+ "headline": "All three bidders are covertly linked …",
+ "evidence": ["V-903 registered 12 days ago at the same address as V-901", "…"],
+ "tools_used": ["get_vendor_profile", "find_related_vendors", "…"]}
+```
+
+**Observability:** every model message and tool call goes to `agent_log`
+(`SELECT iteration, type, data FROM agent_log WHERE request_id = '<tender_id>'`), and the MCP
+server prints each tool call as it happens.
+
+**Optional stretch** ([`sql/stretch/reflection_and_anomalies.sql`](sql/stretch/reflection_and_anomalies.sql)):
+- a **reflection agent**, where an evidence critic must approve every finding before it is emitted;
+- **learned price outliers** per category with `ML_DETECT_ANOMALIES_ROBUST`.
+
+## 8. Human in the loop
+
+1. The dashboard shows each finding with **Confirm** and **Dismiss**, plus an optional note.
+2. The decision is published as an Avro record to `auditor_decisions`. The record holds the tender, the agent's action and score, the flags, the vendor IDs, the note and a timestamp. It's an append-only audit trail with infinite retention.
+3. `mcp_server.py` consumes the topic in a background thread (`RulingStore`) and indexes rulings by vendor.
+4. On the next signal involving those vendors, step 5 of the agent's prompt calls `get_auditor_rulings`. Repeated dismissals lower the risk score, with the reason stated; confirmations strengthen the case.
+5. The dashboard's **Auditor agreement** KPI is the share of findings auditors confirmed, a running precision estimate for the agent.
+
+## 9. Dashboard
+
+`python dashboard/app.py` serves http://127.0.0.1:8080.
+
+- **KPIs:** bids in the last 5 minutes, open tenders, risk signals, awards frozen, findings awaiting an auditor, auditor agreement.
+- **Case board:** a card per signal. It shows a spinner while the agent investigates, then the verdict badge, risk meter, headline, collapsible evidence, the tools used, and the auditor's ruling or the decision buttons.
+- **Live bids:** bids at 97% of the estimate or more, and those in the final 15 s, are highlighted; low bids are amber.
+- **Inject cartel / Inject outlier:** these trigger scenarios through the generator's control port (`GENERATOR_CONTROL_PORT`).
+
+| Endpoint | Method | Purpose |
+|---|---|---|
+| `/` | GET | the page |
+| `/api/events` | GET | server-sent events, a full snapshot on every change (and at least every 5 s) |
+| `/api/state` | GET | the same snapshot as JSON |
+| `/api/decision` | POST | `{"tender_id", "decision": "CONFIRMED"\|"DISMISSED", "note"}` → Kafka |
+| `/api/inject/{cartel\|outlier}` | POST | proxies to the generator's control API |
+
+All data is HTML-escaped before rendering. The server binds to `127.0.0.1` only.
+
+## 10. Infrastructure as code (Terraform)
+
+### 10.1 What `terraform apply` creates
+
+| Area | Resources |
 |---|---|
-| `bid_generator.py` | Simulates an e-procurement platform. Runs tender rounds (60 s by default) with honest bids. Type `c` to inject a bid-rigging ring and `o` to inject a legitimate but very low bid. |
-| `sentinel_data.py` | The synthetic world: vendors, directors, 100 past tenders (including the ring's bid rotation) and past audit cases. Shared by the generator and the MCP server. |
-| `mcp_server.py` | MCP server (streamable HTTP) exposing the tools the agent calls. |
-| `sql/01_rules.sql` | Flink: per-tender statistics per round, then the red-flag rules into `risk_signals`. |
-| `sql/02_agent.sql` | Flink: MCP connection, tool, agent, `cases` table and `case_board` view. |
-| `sql/03_stretch.sql` | Optional: a reflection agent (investigator plus evidence critic) and learned price anomalies. |
+| Environment | `confluent_environment` with the Stream Governance `ESSENTIALS` package (Schema Registry) |
+| Kafka | `confluent_kafka_cluster` (`basic` or `standard`, single zone) |
+| Flink | `confluent_flink_compute_pool` (`max_cfu` 10) |
+| Identities | 3 × `confluent_service_account`, 6 × `confluent_role_binding`, `time_sleep` for RBAC propagation |
+| Keys | Kafka, Schema Registry and Flink API keys (`confluent_api_key`) |
+| Data | 3 × `confluent_kafka_topic`, 3 × `confluent_schema` (from `schemas/*.avsc`) |
+| Pipeline | 11 × `confluent_flink_statement` via `modules/flink_statement` (8 in stage 2) |
+| Secrets | `random_password` for the MCP bearer token |
+| Local | `local_sensitive_file` → `../.env` (mode 0600), so the Python apps are configured automatically |
 
-## Red flags
+### 10.2 Identity and access model
 
-| Flag | Rule (per tender, per round) |
+| Service account | Role bindings | Used for |
+|---|---|---|
+| `<name>-statements-runner` | `EnvironmentAdmin` on the environment | the principal every Flink statement runs as (reads and writes topics, uses the model) |
+| `<name>-flink-manager` | `FlinkAdmin` on the environment; `Assigner` on the statements-runner | owns the Flink API key; Terraform and `tools/flink.py` submit statements that run as the runner |
+| `<name>-app` | `CloudClusterAdmin` on the Kafka cluster; `DeveloperRead` and `DeveloperWrite` on `subject=*` | Kafka and Schema Registry keys for the generator, dashboard and MCP server |
+
+No human identity owns a long-lived key, and the key that submits jobs can't read data itself.
+
+### 10.3 Staged rollout
+
+The agent needs a public MCP endpoint, which only exists once `mcp_server.py` and a tunnel
+are running. So the configuration has two stages, switched by `mcp_endpoint`:
+
+| Stage | `mcp_endpoint` | Result |
+|---|---|---|
+| 1 | `""` (default) | environment, Kafka, Schema Registry, Flink pool, identities, keys, topics, schemas, `.env`, rules (`10`, `20`), model (`30`) |
+| 2 | `https://<tunnel>/mcp` | + connection, tool, agent, `agent_log`, `cases` table, agent job, `case_board` view |
+
+### 10.4 Variables
+
+| Variable | Default | Notes |
+|---|---|---|
+| `confluent_cloud_api_key` / `_secret` | `null` | or `CONFLUENT_CLOUD_API_KEY` / `CONFLUENT_CLOUD_API_SECRET` |
+| `name` | `bidsentinel` | prefix for everything; environment name = Flink catalog |
+| `cloud` / `region` | `AWS` / `us-east-2` | needs Flink plus Managed Model Inference with your model |
+| `kafka_cluster_type` | `basic` | `basic` or `standard` |
+| `stream_governance_package` | `ESSENTIALS` | |
+| `flink_max_cfu` | `10` | upper bound; billing follows actual use |
+| `llm_model` | `anthropic.claude-sonnet-4-6` | any `system.*` model from `SHOW MODELS`, without the prefix |
+| `round_seconds` | `60` | 40–3600; must equal `bid_generator.py --round-seconds` |
+| `mcp_endpoint` | `""` | empty = stage 1; must be `https://…/mcp` |
+| `mcp_connection_name` | `bidsentinel-mcp` | hyphens allowed, no underscores |
+| `pipeline_running` | `true` | `false` stops the long-running jobs (`10`, `20`, `80`) |
+| `slack_webhook_url` | `""` | optional, written to `.env` |
+| `dotenv_path` | `../.env` | `""` = don't write a `.env` |
+
+Outputs: `environment_id`, `kafka_cluster_id`, `kafka_bootstrap`, `schema_registry_url`,
+`flink_compute_pool_id`, `flink_rest_endpoint`, `statements_runner_id`, `console_url`,
+`agent_enabled`, `next_step`, and `mcp_api_key` (sensitive).
+
+### 10.5 Design decisions, each one verified against Confluent Cloud
+
+| Decision | Why |
 |---|---|
-| `SHARED_DIRECTOR` | fewer distinct directors than bidders |
-| `SHARED_IP` | fewer distinct submitter IPs than bidders |
-| `ESTIMATE_HUGGING` | 3+ bidders and every bid ≥ 97% of the owner estimate |
-| `LATE_BURST` | more than half of the bids in the final 15 s |
-| `NEW_VENDOR` | a bidder registered less than 30 days ago |
-| `ABNORMALLY_LOW_BID` | a bid under 60% of the owner estimate |
+| **The MCP connection is a Flink statement, not `confluent_flink_connection`** | The provider's connection resource (2.96) has no `MCP_SERVER` type, transport type or bearer token. SQL `CREATE CONNECTION` supports all three. |
+| **The token is written literally in `CREATE CONNECTION`** | Confluent stores it redacted (`'token' = '******'`) in the statement text and the statement list, which we checked. The `{{sessionconfig/sql.secrets.*}}` placeholder was also tried; it isn't substituted for connections, and the MCP server received the wrong token (401). In Terraform the value comes from a sensitive `random_password`, so plans show it as `(sensitive value)`. |
+| **Endpoint changes drop and recreate the connection** | `ALTER CONNECTION` can't change an endpoint ("Connection endpoint cannot be changed via ALTER CONNECTION"). Dropping and recreating under the same name keeps existing tools working, which we also checked. `39`/`40` carry `replace_trigger = mcp_endpoint`. |
+| **The agent job is `INSERT INTO` an explicit table, reading from `latest-offset`** | On an endpoint change, Terraform replaces the job so it binds to the new connection. The sink table survives, and the new job doesn't re-investigate (or re-alert on) old signals. |
+| **`stopped = !pipeline_running` on `10`, `20`, `80`** | Confluent supports stop and resume for CTAS and INSERT. Pausing keeps offsets and state, so resuming continues where it stopped. |
+| **`SECOND(4)` in the window interval** | `INTERVAL '120' SECOND` fails on Confluent Cloud: the value exceeds the default precision. |
+| **`time_sleep` after the role bindings** | Keys and topics created immediately after a role binding can fail with 403 while RBAC propagates. |
+| **`IF NOT EXISTS` on DDL** | Re-applies are idempotent. To change a prompt or rule, see 10.7. |
 
-Normal traffic raises none of these. The cartel scenario raises the first five. The outlier
-scenario raises only `ABNORMALLY_LOW_BID`, and the agent should clear it (CLARIFY or PROCEED)
-because the bidder is a manufacturer with a clean record.
-
-## Run it
-
-### 1. Install
+### 10.6 Operations
 
 ```bash
-python3 -m venv .venv && source .venv/bin/activate
+terraform -chdir=terraform apply -var pipeline_running=false
 ```
+
+Stops the jobs and their billing. `pipeline_running=true` resumes them from where they stopped.
 
 ```bash
-pip install -r requirements.txt
+terraform -chdir=terraform apply -var mcp_endpoint=https://<new-tunnel>/mcp
 ```
 
-### 2. Configure
-
-Copy `.env.example` to `.env` and fill in the Kafka cluster and Schema Registry endpoints
-and API keys. Reuse the environment from the workshop.
-
-### 3. Start the bid stream (and keep it running)
+Quick tunnels get a new URL on every start. This recreates the connection and the agent job.
 
 ```bash
-python bid_generator.py
+terraform -chdir=terraform destroy
 ```
 
-This creates the `tenders` and `bids` topics with **1 partition** each and registers their
-Avro schemas, so Flink sees them as tables. Keep it running: the steady normal traffic
-moves the watermark forward, which is what closes each round's window.
+Deletes the whole environment, including the Flink-created tables.
 
-To look at the events without Kafka:
+### 10.7 Known limitations of the Terraform design
+
+- **Changing the SQL of a CTAS statement** (`10`, `20`) re-creates it, and the table already exists, so the new CTAS fails. Drop the table first (`DROP TABLE risk_signals;`) or rename it.
+- **Changing the agent prompt** doesn't update an existing agent (`IF NOT EXISTS`). Run `DROP AGENT bid_investigator;`, then `terraform apply -replace='module.agent[0].confluent_flink_statement.this'`.
+- **State holds secrets** (API keys, the MCP token). Use a remote backend with encryption for anything beyond a hackathon.
+
+## 11. Quick start with Terraform
+
+**Prerequisites:** a Confluent Cloud account, Terraform ≥ 1.6, Python ≥ 3.11, `cloudflared` (or `ngrok`).
+
+1. **Create a Cloud API key** for Terraform (Console → *API keys* → *Cloud resource management*), then export it:
+
+   ```bash
+   export CONFLUENT_CLOUD_API_KEY=<key> CONFLUENT_CLOUD_API_SECRET=<secret>
+   ```
+
+2. **Python environment**
+
+   ```bash
+   make install
+   ```
+
+3. **Stage 1: infrastructure, rules, model and `.env`** (about 5 minutes):
+
+   ```bash
+   cp terraform/terraform.tfvars.example terraform/terraform.tfvars
+   ```
+
+   ```bash
+   make tf-init tf-apply
+   ```
+
+4. **Start the bid stream.** Keep it running; it moves the watermark forward.
+
+   ```bash
+   make generator
+   ```
+
+5. **Start the tool server and expose it** (two terminals). Note the `https://….trycloudflare.com` URL.
+
+   ```bash
+   make mcp
+   ```
+
+   ```bash
+   make tunnel
+   ```
+
+6. **Stage 2: the agent.** Set `mcp_endpoint = "https://<tunnel-host>/mcp"` in `terraform/terraform.tfvars`, then:
+
+   ```bash
+   make tf-apply
+   ```
+
+7. **Dashboard**
+
+   ```bash
+   make dashboard
+   ```
+
+   Open http://127.0.0.1:8080 and click **Inject cartel**.
+
+8. **Pause when you're done**
+
+   ```bash
+   make tf-pause
+   ```
+
+## 12. Alternative: an existing environment, without Terraform
+
+For a workshop environment you already have:
+
+1. **Fill in `.env`** from `.env.example`. Create the Kafka, Schema Registry and Flink API keys with `confluent api-key create`.
+
+2. **Start the bid stream**
+
+   ```bash
+   make generator
+   ```
+
+   It creates `tenders`/`bids` with 1 partition and registers the schemas.
+
+3. **Run the rules and the model**
+
+   ```bash
+   python tools/flink.py pipeline --only 10,20,30
+   ```
+
+4. **Start the tool server and tunnel** (two terminals), then set `MCP_ENDPOINT` in `.env`.
+
+   ```bash
+   make mcp
+   ```
+
+   ```bash
+   make tunnel
+   ```
+
+5. **Run the agent statements**
+
+   ```bash
+   python tools/flink.py pipeline --only 39,40,50,60,70,75,80,90
+   ```
+
+6. **After a tunnel restart**, update `MCP_ENDPOINT`, then:
+
+   ```bash
+   make rotate-mcp
+   ```
+
+`tools/flink.py` also does `sql`, `peek` (read a streaming query for N seconds), `list` and `stop-all`.
+
+## 13. Demo script (3 minutes)
+
+1. **Calm.** Open the dashboard: bids stream in, tenders open and close, and the case board is empty. Normal traffic raises no flags.
+2. **Cartel.** Click *Inject cartel*. In the last 15 seconds of the round, three road contractors bid 97.6, 98.6 and 99.2% of the estimate. They're highlighted red in the bid ticker.
+3. **Detect.** The round closes and a card appears with 5 flags and *Agent investigating…*.
+4. **Investigate.** Show the MCP server console as the calls arrive: the registry shows Summit Infra was registered 12 days ago at the same address as Apex Roadworks; its director previously ran Greyline Contracting, debarred for bid-rigging in 2025; Apex and Meridian bid together on all 10 of their past tenders and took turns winning.
+5. **Act.** **FREEZE_AWARD**, risk 0.98, with cited evidence; the alert fires.
+6. **Precision.** Click *Inject outlier*. A 52% bid is flagged, but the agent only asks for a price breakdown (CLARIFY): the bidder is the manufacturer, and case AC-2025-007 shows the same pattern with no wrongdoing.
+7. **Learn.** Confirm the cartel and dismiss the outlier with a note. The rulings go to Kafka and the MCP server logs them, so the next investigation of these vendors takes them into account. Auditor agreement updates.
+
+**Closing line:** "Audits find this months after the money is spent. BidSentinel flagged it within
+about a minute of the bids closing, before the award."
+
+## 14. Testing and CI
 
 ```bash
-python bid_generator.py --dry-run --inject cartel --duration 90
+make test
 ```
 
-### 4. Rules
+This runs 22 tests, offline, in under a second:
 
-In a Flink SQL workspace, run the statements in `sql/01_rules.sql` one by one. Type `c` in the
-generator; a row should appear in `risk_signals` within about a minute.
+| File | Covers |
+|---|---|
+| `tests/test_data.py` | only the ring shares IPs, directors or addresses; every category has enough vendors; the ring's story is discoverable through the registry; the benign outlier has a clean record |
+| `tests/test_rules.py` | a Python reference implementation of the Flink rules (`tests/rules.py`) over generator output: 500 normal tenders raise nothing; the cartel raises exactly the 5 collusion flags; the outlier raises only `ABNORMALLY_LOW_BID`; every bid lands in its tender's window |
+| `tests/test_sql.py` | each pipeline file renders to one statement with no leftover placeholders; templates use only variables Terraform provides; tokens are masked; the SQL splitter handles strings and comments; the agent's allowed tools match the server's tools exactly; schemas parse and match the generator |
+| `tests/test_mcp.py` | registry tools, the auditor-ruling feedback per vendor, the bearer and `X-API-Key` middleware |
+| `tests/test_dashboard.py` | finding parsing (plain, markdown-wrapped, garbage), board state transitions and KPIs, the decision API (validation, 404, publish), the inject proxy |
 
-### 5. Tools
+CI (`.github/workflows/ci.yml`) runs the tests, a dry-run of the generator with a cartel,
+and `terraform fmt -check`, `init -backend=false` and `validate`.
 
-```bash
-python mcp_server.py
+## 15. Configuration reference
+
+All Python processes read `.env` from the repository root. Terraform writes it; see
+`.env.example` for the manual path.
+
+| Variable | Used by | Meaning |
+|---|---|---|
+| `BOOTSTRAP_SERVERS`, `KAFKA_API_KEY`, `KAFKA_API_SECRET` | generator, dashboard, MCP | Kafka cluster |
+| `SCHEMA_REGISTRY_URL`, `SCHEMA_REGISTRY_API_KEY`, `SCHEMA_REGISTRY_API_SECRET` | generator, dashboard, MCP | Schema Registry |
+| `PORT` | MCP | tool server port (8000) |
+| `MCP_API_KEY` | MCP, `tools/flink.py` | bearer token the Flink connection must send |
+| `MCP_ENDPOINT`, `MCP_CONNECTION` | `tools/flink.py` | public URL (`…/mcp`) and connection name |
+| `SLACK_WEBHOOK_URL` | MCP | optional alert channel |
+| `FEEDBACK_LOOP` | MCP | `off` = don't read `auditor_decisions` |
+| `FLINK_REST`, `FLINK_API_KEY`, `FLINK_API_SECRET` | `tools/flink.py` | Flink REST API |
+| `FLINK_PRINCIPAL` | `tools/flink.py` | service account statements run as |
+| `ORG_ID`, `ENV_ID`, `COMPUTE_POOL`, `FLINK_CATALOG`, `FLINK_DATABASE` | `tools/flink.py` | where statements run |
+| `ROUND_SECONDS`, `LLM_MODEL` | `tools/flink.py` | template variables |
+| `GENERATOR_CONTROL_PORT`, `DASHBOARD_PORT` | generator, dashboard | local ports (8090, 8080) |
+
+## 16. Security
+
+- **MCP endpoint:** requires `Authorization: Bearer <MCP_API_KEY>` or `X-API-Key`; without it the server returns 401. The tunnel is public, so never run the server without a key. Host-header rebinding protection is disabled on purpose (tunnels rewrite `Host`), and the shared secret is the control.
+- **Secrets:**
+  - `.env` is mode 0600 and git-ignored.
+  - Terraform state contains API keys and the token; keep it local or in an encrypted backend.
+  - Connection tokens are redacted by Confluent in statement text.
+- **Least privilege:** see 10.2. For production, narrow `CloudClusterAdmin` to `DeveloperRead`/`DeveloperWrite` on specific topics and consumer-group prefixes.
+- **Local services** (dashboard, generator control API) bind to `127.0.0.1` only.
+- **The agent can't take irreversible action.** It recommends; freezing an award stays a human decision, recorded in `auditor_decisions`.
+
+## 17. Cost
+
+| Item | Driver | Control |
+|---|---|---|
+| Flink | CFUs while statements `10`, `20`, `80` run | `make tf-pause` / `tf-resume`; `flink_max_cfu` |
+| Model calls | one agent run (several model turns) per risk signal | normal traffic raises no signals; calls happen only on injected scenarios |
+| Kafka | `basic` cluster, low throughput | `kafka_cluster_type` |
+| Schema Registry | `ESSENTIALS` package | |
+
+Pause the pipeline between demos, and run `make tf-destroy` when the hackathon is over.
+
+## 18. Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `tenders`/`bids` don't appear as Flink tables | The generator hasn't produced yet, or Flink points at another environment or cluster (`FLINK_CATALOG`/`FLINK_DATABASE`). |
+| `risk_signals` stays empty after a scenario | The window closes only when a later bid arrives: keep the generator running. Check the topics have 1 partition and `round_seconds` matches `--round-seconds`. |
+| `Failed to initialize MCP client … 401` | The connection's token doesn't match `MCP_API_KEY`. Recreate it (`make rotate-mcp` / re-apply). |
+| `… 404/502` or timeouts from the MCP client | The tunnel URL changed or is down. Restart `make tunnel`, then rotate the endpoint. |
+| `cloudflared … status 429` | Cloudflare's free quick tunnels are rate-limited; retry after a few seconds. |
+| Terraform 403 right after the role bindings | RBAC still propagating: run `terraform apply` again. |
+| CTAS fails with "table already exists" | See 10.7. |
+| `action` empty in `case_board` | The model didn't return JSON. Inspect `cases.response` and tighten the prompt. |
+| Inject buttons disabled | Set `GENERATOR_CONTROL_PORT` and start the generator with `--control-port` (`make generator` does). |
+
+## 19. Verification status, limitations and roadmap
+
+**Verified on Confluent Cloud:**
+- the full detect → investigate → act loop, using the previous one-file SQL layout with the same rule logic;
+- the managed Claude model;
+- MCP over a cloudflared tunnel with a bearer token;
+- token redaction, and connection drop/recreate under a live tool;
+- the `SECOND(4)` interval and the `latest-offset` hint;
+- the dashboard reading real topics;
+- auditor decisions → Kafka → MCP server → `get_auditor_rulings`.
+
+**Verified locally:**
+- 22 unit tests;
+- `terraform validate` and `fmt`;
+- Terraform rendering of every SQL file (`terraform console`).
+
+**Not yet verified:**
+- `terraform apply` into a fresh environment;
+- the reflection agent and anomaly detection in `sql/stretch/`.
+
+**Limitations:**
+- The registry, bid history and past cases are synthetic and live in the MCP server.
+- In production they'd be real APIs, or Kafka topics served through Confluent's Real-Time Context Engine.
+- One partition caps input throughput, which is fine for a procurement portal and not for click streams.
+
+**Roadmap:**
+- Real-Time Context Engine for the registry;
+- Tableflow to Iceberg for the case archive;
+- per-agency rule thresholds learned from auditor agreement;
+- an A2A hand-off to a remediation agent that drafts the clarification letter.
+
+## 20. Repository layout
+
 ```
-
-In a second terminal, expose it (either works; cloudflared needs no account):
-
-```bash
-ngrok http 8000
+bidsentinel/
+├── bid_generator.py            simulator → Kafka (Avro); scenarios; control API
+├── sentinel_data.py            the synthetic world (vendors, history, cases)
+├── mcp_server.py               MCP tools + auditor-ruling consumer + bearer auth
+├── kafka_config.py             shared Kafka / Schema Registry config
+├── dashboard/
+│   ├── app.py                  Starlette + SSE + decision/inject APIs
+│   └── index.html              the board (no build step)
+├── schemas/                    tender.avsc · bid.avsc · auditor_decision.avsc
+├── sql/
+│   ├── pipeline/               10 … 90, one statement per file (Terraform + tools/flink.py)
+│   └── stretch/                reflection agent, anomaly detection
+├── terraform/
+│   ├── versions.tf  variables.tf  main.tf  iam.tf  kafka.tf  flink.tf  dotenv.tf  outputs.tf
+│   ├── modules/flink_statement/   stop/resume + replace-trigger wrapper
+│   └── terraform.tfvars.example
+├── tools/flink.py              Flink REST runner (pipeline, peek, rotate-mcp, …)
+├── tests/                      22 offline tests
+├── .github/workflows/ci.yml    tests + Terraform checks
+├── Makefile                    make help
+├── requirements.txt  requirements-dev.txt  .env.example
 ```
-
-```bash
-cloudflared tunnel --url http://localhost:8000
-```
-
-### 6. Agent
-
-In `sql/02_agent.sql`, set the tunnel URL (keep the `/mcp` path), set the API key to your
-`MCP_API_KEY` value, and replace `llm` with your model's name. Then run the statements.
-Watch `SELECT * FROM case_board;`.
-
-## Demo script (3 minutes)
-
-1. Show normal traffic: tenders open and close, bids flow, `risk_signals` stays empty.
-2. Type `c`. Three road contractors bid 97.6–99.2% of the estimate in the last 15 seconds.
-3. The round closes and `risk_signals` gets a row with 5 flags.
-4. Show the agent's trail: `SELECT iteration, type, data FROM agent_log WHERE request_id = '<tender_id>';`
-   - The registry shows Summit Infra was registered 12 days ago, at the same address as Apex Roadworks.
-   - Its director previously ran Greyline Contracting, debarred in 2025 for bid-rigging.
-   - The bid history shows Apex and Meridian bid together on all of their 10 past tenders and took turns winning.
-5. The alert appears in Slack or the MCP server console: FREEZE_AWARD.
-6. Type `o`. The low medical-supplies bid is flagged, but the agent clears it: the bidder is
-   the manufacturer, and past case AC-2025-007 shows the same pattern with no wrongdoing.
-   The rules are cheap and noisy; the agent decides which flags matter.
-
-## Troubleshooting
-
-- **No tables in Flink:** the generator must produce at least once, and Flink must use the same environment and cluster.
-- **`risk_signals` stays empty after `c`:** the window closes only when a later bid arrives, so keep the generator running. Check that `bids` has 1 partition. `--round-seconds` must match the `TUMBLE` interval.
-- **Agent `status` is FAILED:** check the MCP server console for incoming calls. A `rejected request` line means the API key doesn't match. Test the tunnel URL from your laptop first.
-- **`action` is empty in `case_board`:** the model didn't return JSON. Look at the raw `response` in `cases`, then tighten the prompt.

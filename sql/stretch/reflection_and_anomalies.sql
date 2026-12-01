@@ -9,7 +9,7 @@
 -- several times, so the drafter gets lookup tools only and alerts move to S1c.
 
 CREATE TOOL bidsentinel_lookup_tools
-USING CONNECTION bidsentinel_mcp
+USING CONNECTION `bidsentinel-mcp`
 WITH (
   'type' = 'mcp',
   'allowed_tools' = 'get_vendor_profile,find_related_vendors,get_bid_history,search_past_cases',
@@ -17,13 +17,13 @@ WITH (
 );
 
 CREATE AGENT bid_investigator_draft
-USING MODEL llm
+USING MODEL bidsentinel_llm
 USING PROMPT 'You are BidSentinel, a public-procurement integrity investigator. You receive one risk signal about a tender that has just closed. Use get_vendor_profile, find_related_vendors, get_bid_history and search_past_cases to investigate every vendor in the signal. Cite only facts returned by the tools or stated in the signal. An abnormally low bid on its own is not evidence of fraud. Choose PROCEED, CLARIFY or FREEZE_AWARD. Reply with only one JSON object: {"tender_id": "...", "action": "...", "risk_score": 0.0, "headline": "one sentence", "evidence": ["..."], "tools_used": ["..."]}'
 USING TOOLS bidsentinel_lookup_tools
 WITH ('max_iterations' = '12');
 
 CREATE AGENT evidence_critic
-USING MODEL llm
+USING MODEL bidsentinel_llm
 USING PROMPT 'You review a procurement integrity finding before it reaches a human auditor. Wrongly accusing a vendor is costly. Check that: every evidence item is a concrete, verifiable fact (vendor IDs, percentages, dates, case IDs) that you can confirm with the tools; FREEZE_AWARD is used only with at least two independent indicators of collusion or a bidder linked to a blacklisted company; an abnormally low bid alone leads to CLARIFY or PROCEED; the risk_score matches the action.'
 USING TOOLS bidsentinel_lookup_tools
 WITH ('max_iterations' = '8');
@@ -44,11 +44,11 @@ FROM risk_signals,
 
 -- S1c. Alert only on approved FREEZE_AWARD findings
 CREATE TOOL bidsentinel_alert_tool
-USING CONNECTION bidsentinel_mcp
+USING CONNECTION `bidsentinel-mcp`
 WITH ('type' = 'mcp', 'allowed_tools' = 'send_alert', 'request_timeout' = '30');
 
 CREATE AGENT alerter
-USING MODEL llm
+USING MODEL bidsentinel_llm
 USING PROMPT 'You receive a JSON finding about a tender. Call send_alert exactly once with its tender_id, action, risk_score and headline. Then reply with the single word SENT.'
 USING TOOLS bidsentinel_alert_tool
 WITH ('max_iterations' = '3');

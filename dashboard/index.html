@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BidSentinel</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --panel: #ffffff; --ink: #14171f; --muted: #5d6475; --line: #e3e6ec;
+    --accent: #5b4ce0; --red: #d1344b; --red-soft: #fde8eb; --amber: #b86e00; --amber-soft: #fff3df;
+    --green: #1d8a5a; --green-soft: #e3f5ec; --chip: #eef0f4; --shadow: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.08);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1117; --panel: #171a22; --ink: #e8eaf0; --muted: #9aa1b2; --line: #272b36;
+      --accent: #8f84ff; --red: #ff6b81; --red-soft: #3a1820; --amber: #ffb54d; --amber-soft: #3a2a10;
+      --green: #4cd39a; --green-soft: #12301f; --chip: #222633; --shadow: none;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; padding: 14px 24px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; flex-wrap: wrap; }
+  .brand { font-weight: 700; font-size: 18px; letter-spacing: -.01em; }
+  .brand small { display: block; font-weight: 500; font-size: 12px; color: var(--muted); }
+  .status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.live { background: var(--green); box-shadow: 0 0 0 0 var(--green); animation: pulse 2s infinite; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(29,138,90,.5); } 70% { box-shadow: 0 0 0 8px rgba(29,138,90,0); } 100% { box-shadow: 0 0 0 0 rgba(29,138,90,0); } }
+  .spacer { flex: 1; }
+  button { font: inherit; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); padding: 7px 12px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { color: var(--red); }
+  button:disabled { opacity: .5; cursor: default; }
+  main { padding: 20px 24px 40px; max-width: 1440px; margin: 0 auto; }
+  .kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; box-shadow: var(--shadow); }
+  .kpi .label { font-size: 12px; color: var(--muted); }
+  .kpi .value { font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .kpi.red .value { color: var(--red); } .kpi.amber .value { color: var(--amber); }
+  .grid { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; box-shadow: var(--shadow); border-left: 4px solid var(--line); }
+  .card.FREEZE_AWARD { border-left-color: var(--red); } .card.CLARIFY { border-left-color: var(--amber); } .card.PROCEED { border-left-color: var(--green); }
+  .card-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .tid { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); }
+  .title { font-weight: 600; }
+  .meta { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .badge { font-size: 11px; font-weight: 700; letter-spacing: .04em; padding: 3px 8px; border-radius: 6px; text-transform: uppercase; }
+  .badge.FREEZE_AWARD { background: var(--red-soft); color: var(--red); }
+  .badge.CLARIFY { background: var(--amber-soft); color: var(--amber); }
+  .badge.PROCEED { background: var(--green-soft); color: var(--green); }
+  .badge.pending { background: var(--chip); color: var(--muted); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; }
+  .chip { background: var(--chip); border-radius: 6px; padding: 2px 8px; font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .risk { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+  .bar { flex: 1; height: 6px; background: var(--chip); border-radius: 999px; overflow: hidden; }
+  .bar > span { display: block; height: 100%; border-radius: 999px; }
+  .score { font-variant-numeric: tabular-nums; font-weight: 600; width: 38px; text-align: right; }
+  .headline { margin-top: 10px; }
+  details { margin-top: 8px; color: var(--muted); }
+  details summary { cursor: pointer; font-size: 12px; }
+  details ul { margin: 6px 0 0 18px; padding: 0; color: var(--ink); }
+  .actions { display: flex; gap: 8px; align-items: center; margin-top: 12px; flex-wrap: wrap; }
+  .actions input { flex: 1; min-width: 160px; font: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); }
+  .ruling { margin-top: 12px; font-size: 13px; padding: 8px 10px; border-radius: 8px; background: var(--chip); }
+  .spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.9s linear infinite; vertical-align: -2px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .empty { color: var(--muted); padding: 28px; text-align: center; border: 1px dashed var(--line); border-radius: 12px; }
+  table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; box-shadow: var(--shadow); }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); font-size: 12px; white-space: nowrap; }
+  th { color: var(--muted); font-weight: 600; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  tr:last-child td { border-bottom: none; }
+  .hot { color: var(--red); font-weight: 600; } .low { color: var(--amber); font-weight: 600; }
+  .vendor { max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
+  .toast { position: fixed; bottom: 20px; right: 20px; background: var(--ink); color: var(--bg); padding: 10px 14px; border-radius: 8px; opacity: 0; transition: opacity .2s; }
+  .toast.show { opacity: .95; }
+  @media (max-width: 1100px) { .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } .grid { grid-template-columns: 1fr; } }
+  @media (max-width: 560px) { header, main { padding-left: 16px; padding-right: 16px; } .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">BidSentinel<small>Live procurement watchdog · Confluent Cloud</small></div>
+  <span class="status"><span id="dot" class="dot"></span><span id="status">connecting…</span></span>
+  <span class="spacer"></span>
+  <button id="inject-cartel" title="3 linked vendors bid 97-99% of the estimate at the last second">Inject cartel</button>
+  <button id="inject-outlier" title="An honest manufacturer bids 52% of the estimate">Inject outlier</button>
+</header>
+<main>
+  <section class="kpis" id="kpis"></section>
+  <section class="grid">
+    <div>
+      <h2>Case board</h2>
+      <div id="cases"><div class="empty">No risk signals yet. Normal traffic raises none; inject a scenario.</div></div>
+    </div>
+    <div>
+      <h2>Live bids</h2>
+      <table>
+        <thead><tr><th>Time</th><th>Tender</th><th>Vendor</th><th class="num">% est.</th><th class="num">Left</th></tr></thead>
+        <tbody id="bids"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+<div id="toast" class="toast"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const time = (ms) => ms ? new Date(ms).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"}) : "";
+const drafts = {};  // keep typed notes across re-renders
+
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); setTimeout(() => t.classList.remove("show"), 2600); }
+
+function renderKpis(k) {
+  const tiles = [
+    ["Bids · last 5 min", k.bids_5m],
+    ["Open tenders", k.open_tenders],
+    ["Risk signals", k.signals],
+    ["Awards frozen", k.frozen, "red"],
+    ["Awaiting auditor", k.awaiting_review, k.awaiting_review ? "amber" : ""],
+    ["Auditor agreement", k.auditor_agreement == null ? "–" : k.auditor_agreement + "%"],
+  ];
+  $("kpis").innerHTML = tiles.map(([l, v, cls]) => `<div class="kpi ${cls || ""}"><div class="label">${esc(l)}</div><div class="value">${esc(v)}</div></div>`).join("");
+}
+
+function riskColor(s) { return s >= 0.7 ? "var(--red)" : s >= 0.35 ? "var(--amber)" : "var(--green)"; }
+
+function renderCase(r) {
+  const c = r.case || {};
+  const action = c.action || "pending";
+  const score = typeof c.risk_score === "number" ? c.risk_score : null;
+  const flags = (r.flags || []).map((f) => `<span class="chip">${esc(f)}</span>`).join("");
+  const pct = r.min_pct != null ? ` · bids ${esc(r.min_pct)}–${esc(r.max_pct)}% of estimate` : "";
+  let body;
+  if (!r.case) {
+    body = `<div class="headline"><span class="spinner"></span> Agent investigating: looking up vendors, links, bid history and past cases…</div>`;
+  } else {
+    const evidence = (c.evidence || []).map((e) => `<li>${esc(e)}</li>`).join("");
+    const tools = (c.tools_used || []).map((t) => `<span class="chip">${esc(t)}</span>`).join("");
+    body = `
+      ${score != null ? `<div class="risk"><div class="bar"><span style="width:${Math.round(score * 100)}%;background:${riskColor(score)}"></span></div><span class="score">${score.toFixed(2)}</span></div>` : ""}
+      <div class="headline">${esc(c.headline || "")}</div>
+      ${evidence ? `<details><summary>Evidence (${(c.evidence || []).length})</summary><ul>${evidence}</ul></details>` : ""}
+      ${tools ? `<div class="chips">${tools}</div>` : ""}
+      ${r.decision ? `<div class="ruling">Auditor <b>${esc(r.decision.decision)}</b> this finding${r.decision.note ? `: “${esc(r.decision.note)}”` : ""} · ${time(r.decision.at)}</div>` : `
+      <div class="actions">
+        <input placeholder="Note for the record (optional)" data-note="${esc(r.tender_id)}" value="${esc(drafts[r.tender_id] || "")}">
+        <button class="primary" data-decide="CONFIRMED" data-tender="${esc(r.tender_id)}">Confirm</button>
+        <button class="danger" data-decide="DISMISSED" data-tender="${esc(r.tender_id)}">Dismiss</button>
+      </div>`}`;
+  }
+  return `<article class="card ${esc(action)}">
+    <div class="card-head"><span class="badge ${esc(action)}">${esc(action.replace("_", " "))}</span><span class="title">${esc(r.title || "")}</span><span class="tid">${esc(r.tender_id)}</span></div>
+    <div class="meta">${esc(r.agency || "")} · ${esc(r.category || "")}${pct} · vendors ${esc((r.vendor_ids || []).join(", "))}</div>
+    <div class="chips">${flags}</div>
+    ${body}
+  </article>`;
+}
+
+function renderBids(bids) {
+  $("bids").innerHTML = bids.map((b) => {
+    const cls = b.pct >= 97 ? "hot" : b.pct < 60 ? "low" : "";
+    const late = b.seconds_before_close <= 15 ? "hot" : "";
+    return `<tr><td>${time(b.at)}</td><td class="tid">${esc(b.tender_id)}</td><td class="vendor" title="${esc(b.vendor_name)}">${esc(b.vendor_name)}</td><td class="num ${cls}">${esc(b.pct)}</td><td class="num ${late}">${esc(b.seconds_before_close)}s</td></tr>`;
+  }).join("");
+}
+
+function render(s) {
+  const live = s.status && s.status.kafka === "live";
+  $("dot").className = "dot" + (live ? " live" : "");
+  $("status").textContent = live ? (s.status.error ? "live · " + s.status.error.slice(0, 60) : "live") : "connecting…";
+  $("inject-cartel").disabled = $("inject-outlier").disabled = !(s.status && s.status.generator_control);
+  renderKpis(s.kpis);
+  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.note : null;
+  $("cases").innerHTML = s.cases.length ? s.cases.map(renderCase).join("") : `<div class="empty">No risk signals yet. Normal traffic raises none; inject a scenario.</div>`;
+  if (focused) { const el = document.querySelector(`[data-note="${CSS.escape(focused)}"]`); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }
+  renderBids(s.bids);
+}
+
+document.addEventListener("input", (e) => { if (e.target.dataset.note) drafts[e.target.dataset.note] = e.target.value; });
+document.addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-decide]");
+  if (!btn) return;
+  const tender_id = btn.dataset.tender;
+  btn.disabled = true;
+  const res = await fetch("/api/decision", {method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({tender_id, decision: btn.dataset.decide, note: drafts[tender_id] || ""})});
+  const out = await res.json();
+  toast(res.ok ? `Decision on ${tender_id} published to Kafka` : out.error);
+  btn.disabled = false;
+});
+for (const s of ["cartel", "outlier"]) {
+  $("inject-" + s).addEventListener("click", async () => {
+    const res = await fetch("/api/inject/" + s, {method: "POST"});
+    const out = await res.json();
+    toast(res.ok ? `Injected ${s}: watch the next round close` : out.error);
+  });
+}
+
+function connect() {
+  const es = new EventSource("/api/events");
+  es.onmessage = (m) => render(JSON.parse(m.data));
+  es.onerror = () => { $("dot").className = "dot"; $("status").textContent = "reconnecting…"; };
+}
+connect();
+</script>
+</body>
+</html>

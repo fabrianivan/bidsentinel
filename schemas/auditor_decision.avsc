@@ -1,0 +1,58 @@
+{
+  "type": "record",
+  "name": "AuditorDecision",
+  "namespace": "bidsentinel",
+  "doc": "A human auditor's ruling on an agent finding. Fed back to the agent as context.",
+  "fields": [
+    {
+      "name": "decision_id",
+      "type": "string"
+    },
+    {
+      "name": "tender_id",
+      "type": "string"
+    },
+    {
+      "name": "decision",
+      "type": "string",
+      "doc": "CONFIRMED or DISMISSED"
+    },
+    {
+      "name": "agent_action",
+      "type": "string",
+      "doc": "PROCEED, CLARIFY or FREEZE_AWARD"
+    },
+    {
+      "name": "agent_risk_score",
+      "type": [
+        "null",
+        "double"
+      ],
+      "default": null
+    },
+    {
+      "name": "flags",
+      "type": "string"
+    },
+    {
+      "name": "vendor_ids",
+      "type": "string",
+      "doc": "comma-separated"
+    },
+    {
+      "name": "auditor",
+      "type": "string"
+    },
+    {
+      "name": "note",
+      "type": "string"
+    },
+    {
+      "name": "decided_at",
+      "type": {
+        "type": "long",
+        "logicalType": "timestamp-millis"
+      }
+    }
+  ]
+}

@@ -1,0 +1,49 @@
+{
+  "type": "record",
+  "name": "Tender",
+  "namespace": "bidsentinel",
+  "fields": [
+    {
+      "name": "tender_id",
+      "type": "string"
+    },
+    {
+      "name": "round_id",
+      "type": "long"
+    },
+    {
+      "name": "agency",
+      "type": "string"
+    },
+    {
+      "name": "title",
+      "type": "string"
+    },
+    {
+      "name": "category",
+      "type": "string"
+    },
+    {
+      "name": "owner_estimate",
+      "type": "double"
+    },
+    {
+      "name": "currency",
+      "type": "string"
+    },
+    {
+      "name": "opens_at",
+      "type": {
+        "type": "long",
+        "logicalType": "timestamp-millis"
+      }
+    },
+    {
+      "name": "closes_at",
+      "type": {
+        "type": "long",
+        "logicalType": "timestamp-millis"
+      }
+    }
+  ]
+}

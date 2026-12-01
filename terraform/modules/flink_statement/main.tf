@@ -1,0 +1,93 @@
+# One Flink SQL statement on Confluent Cloud, with two lifecycle switches:
+#   stopped          stop/resume a long-running job (CTAS / INSERT) without losing its state
+#   replace_trigger  any change to this value deletes and re-creates the statement
+
+terraform {
+  required_providers {
+    confluent = {
+      source = "confluentinc/confluent"
+    }
+  }
+}
+
+variable "name" {
+  description = "Statement name (lowercase letters, digits, hyphens)."
+  type        = string
+}
+
+variable "statement" {
+  description = "One SQL statement."
+  type        = string
+}
+
+variable "stopped" {
+  description = "Stop (true) or run (false) the statement. Only meaningful for CTAS / INSERT."
+  type        = bool
+  default     = false
+}
+
+variable "replace_trigger" {
+  description = "Changing this value forces the statement to be re-created."
+  type        = string
+  default     = ""
+}
+
+variable "flink" {
+  description = "Where and as whom the statement runs."
+  type = object({
+    organization_id = string
+    environment_id  = string
+    compute_pool_id = string
+    principal_id    = string
+    rest_endpoint   = string
+    api_key         = string
+    api_secret      = string
+    catalog         = string
+    database        = string
+  })
+}
+
+resource "terraform_data" "replace_trigger" {
+  input = var.replace_trigger
+}
+
+resource "confluent_flink_statement" "this" {
+  organization {
+    id = var.flink.organization_id
+  }
+
+  environment {
+    id = var.flink.environment_id
+  }
+
+  compute_pool {
+    id = var.flink.compute_pool_id
+  }
+
+  principal {
+    id = var.flink.principal_id
+  }
+
+  rest_endpoint  = var.flink.rest_endpoint
+  statement_name = var.name
+  statement      = var.statement
+  stopped        = var.stopped
+
+  properties = {
+    "sql.current-catalog"  = var.flink.catalog
+    "sql.current-database" = var.flink.database
+  }
+
+  credentials {
+    key    = var.flink.api_key
+    secret = var.flink.api_secret
+  }
+
+  lifecycle {
+    replace_triggered_by = [terraform_data.replace_trigger]
+  }
+}
+
+output "name" {
+  value = confluent_flink_statement.this.statement_name
+}

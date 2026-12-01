@@ -30,46 +30,18 @@ import sys
 import threading
 import time
 import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 from sentinel_data import BENIGN_OUTLIER, CATEGORIES, CATEGORY_NAMES, CURRENCY, HONEST_VENDORS_BY_CATEGORY, RING
 
 TENDERS_TOPIC = "tenders"
 BIDS_TOPIC = "bids"
-LATE_WINDOW_S = 15  # must match the LATE_BURST rule in sql/01_rules.sql
+LATE_WINDOW_S = 15  # must match the LATE_BURST rule in sql/pipeline/10_tender_round_stats.sql
 
-TENDER_SCHEMA = {
-    "type": "record", "name": "Tender", "namespace": "bidsentinel",
-    "fields": [
-        {"name": "tender_id", "type": "string"},
-        {"name": "round_id", "type": "long"},
-        {"name": "agency", "type": "string"},
-        {"name": "title", "type": "string"},
-        {"name": "category", "type": "string"},
-        {"name": "owner_estimate", "type": "double"},
-        {"name": "currency", "type": "string"},
-        {"name": "opens_at", "type": {"type": "long", "logicalType": "timestamp-millis"}},
-        {"name": "closes_at", "type": {"type": "long", "logicalType": "timestamp-millis"}},
-    ],
-}
-
-BID_SCHEMA = {
-    "type": "record", "name": "Bid", "namespace": "bidsentinel",
-    "fields": [
-        {"name": "bid_id", "type": "string"},
-        {"name": "tender_id", "type": "string"},
-        {"name": "category", "type": "string"},
-        {"name": "vendor_id", "type": "string"},
-        {"name": "vendor_name", "type": "string"},
-        {"name": "director_id", "type": "string"},
-        {"name": "submitter_ip", "type": "string"},
-        {"name": "vendor_age_days", "type": "int"},
-        {"name": "owner_estimate", "type": "double"},
-        {"name": "amount", "type": "double"},
-        {"name": "currency", "type": "string"},
-        {"name": "seconds_before_close", "type": "int"},
-        {"name": "submitted_at", "type": {"type": "long", "logicalType": "timestamp-millis"}},
-    ],
-}
+SCHEMA_DIR = Path(__file__).with_name("schemas")
+TENDER_SCHEMA = json.loads((SCHEMA_DIR / "tender.avsc").read_text())
+BID_SCHEMA = json.loads((SCHEMA_DIR / "bid.avsc").read_text())
 
 
 # --------------------------------------------------------------------------- sinks
@@ -325,11 +297,45 @@ def _read_stdin(commands: queue.Queue) -> None:
         commands.put(line.strip().lower()[:1])
 
 
+def _serve_control(port: int, commands: queue.Queue, log) -> None:
+    """Tiny HTTP control API so the dashboard can trigger scenarios:
+    POST /inject/cartel, POST /inject/outlier, GET /health. Bound to localhost only."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def _reply(self, code: int, body: dict) -> None:
+            data = json.dumps(body).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):  # noqa: N802
+            self._reply(200, {"ok": True}) if self.path == "/health" else self._reply(404, {"error": "not found"})
+
+        def do_POST(self):  # noqa: N802
+            scenario = self.path.rstrip("/").rsplit("/", 1)[-1]
+            if self.path.startswith("/inject/") and scenario in ("cartel", "outlier"):
+                commands.put(scenario[0])
+                self._reply(202, {"accepted": scenario})
+            else:
+                self._reply(404, {"error": "use POST /inject/cartel or /inject/outlier"})
+
+        def log_message(self, *args):  # keep the bid log readable
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    log(f"control API on http://127.0.0.1:{port} (POST /inject/cartel | /inject/outlier)")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dry-run", action="store_true", help="print JSON events instead of producing to Kafka")
     p.add_argument("--round-seconds", type=int, default=60,
-                   help="tender round length; must equal the TUMBLE interval in sql/01_rules.sql (default 60)")
+                   help="tender round length; must equal the TUMBLE interval (round_seconds in Terraform, default 60)")
+    p.add_argument("--control-port", type=int, default=int(os.environ.get("GENERATOR_CONTROL_PORT", "0")) or None,
+                   help="serve POST /inject/<scenario> on this localhost port (used by the dashboard)")
     p.add_argument("--tenders-per-round", type=int, default=3)
     p.add_argument("--inject", action="append", choices=["cartel", "outlier"], default=[],
                    help="inject a scenario at start (repeatable)")
@@ -349,8 +355,12 @@ def main() -> None:
     commands: queue.Queue = queue.Queue()
     for scenario in args.inject:
         commands.put(scenario[0])
+    # Commands come from the keyboard, or from a pipe when run in the background:
+    #   tail -f commands.txt | python bid_generator.py     then: echo c >> commands.txt
+    threading.Thread(target=_read_stdin, args=(commands,), daemon=True).start()
+    if args.control_port:
+        _serve_control(args.control_port, commands, sim.log)
     if sys.stdin.isatty():
-        threading.Thread(target=_read_stdin, args=(commands,), daemon=True).start()
         sim.log("running. Type c + Enter for cartel, o + Enter for outlier, q + Enter to quit.")
     try:
         sim.run(commands, args.duration)
