@@ -1,0 +1,5 @@
+confluent-kafka[avro,schemaregistry]>=2.6
+mcp>=1.12,<2
+python-dotenv>=1.0
+requests>=2.31
+uvicorn>=0.30
